@@ -91,7 +91,7 @@ func _build_town(settlement: Dictionary, offset: float) -> void:
 		var reach: Dictionary = _access(pods, DistrictLayout.PARCEL_PITCH * .5)
 		stops.append(
 			{
-				"end": reach.front,
+				"end": Vector2(pods.x, float(reach.lane)),
 				"via": Vector2(pods.x, float(reach.lane)),
 				"z": float(reach.lane),
 				"kind": "base",
@@ -156,7 +156,7 @@ func _build_town(settlement: Dictionary, offset: float) -> void:
 			stops
 			. append(
 				{
-					"end": lot.plain_front,
+					"end": Vector2(slot.x, reach_lane),
 					"via": Vector2(slot.x, reach_lane),
 					"z": reach_lane,
 					"kind": str(b.kind),
@@ -185,7 +185,7 @@ func _build_town(settlement: Dictionary, offset: float) -> void:
 	)
 	_build_outbound_route(offset)
 	_draw_free_plots(settlement)
-	_finish_town_streets()
+	_finish_town_streets(stops)
 	_place_street_lamps(pools)
 	_build_district_nature()
 	_finish_roads()
@@ -227,9 +227,15 @@ func _place_street_lamps(pools: Array) -> void:
 			while next <= walked + length:
 				var centre: Vector2 = path[i - 1] + along * (next - walked)
 				var shoulder := Vector2(-along.y, along.x) * side
-				var spot: Vector2 = centre + shoulder * (float(edge[1]) + 1.1 * DistrictPlan.UNIT)
+				var verge: float = float(edge[1])
+				var arterial_half: float = float(DistrictPlan.ROAD_M.through) * .5
+				if verge >= arterial_half * DistrictPlan.UNIT:
+					verge += town_streets.curb_return_m(centre, shoulder, arterial_half) * DistrictPlan.UNIT
+				var spot: Vector2 = centre + shoulder * (verge + 1.1 * DistrictPlan.UNIT)
 				side *= -1.0
 				next += spacing
+				if town_streets.driving_half_width(spot) > 0.0:
+					continue
 				var level: float = _mesh_ground(spot.x, spot.y)
 				if (field_has_sea and level <= sea_level() + 0.08) or level <= _water_height_at(spot.x, spot.y):
 					continue
@@ -365,8 +371,8 @@ func _route_stop(stop: Variant, network: Array, segment: int) -> void:
 
 
 ## The town's streets, bent and paved (district_streets.gd).
-func _finish_town_streets() -> void:
-	for entry: Array in town_roads:
+func _finish_town_streets(stops: Array) -> void:
+	for entry: Array in DistrictStreets.coalesce_roads(town_roads):
 		var path := PackedVector2Array()
 		var plain: PackedVector2Array = entry[0]
 		for i: int in range(plain.size() - 1):
@@ -380,6 +386,20 @@ func _finish_town_streets() -> void:
 		if not plain.is_empty():
 			path.append(_road_point(plain[-1]))
 		town_streets.street(path, str(entry[1]))
+	town_streets.close_bends()
+	var serviced: Dictionary = {}
+	for stop: Dictionary in stops:
+		var at: Vector2 = _road_point(stop.end)
+		if not serviced.has(at):
+			var main := Vector2(_town_offset(), float(stop.z))
+			var route: PackedVector2Array = Traffic.stop_path(stop, {"end":main, "z":main.y}, main.x)
+			var heading := Vector2.ZERO
+			for next: Vector2 in route:
+				if next.distance_squared_to(stop.end) > .001:
+					heading = at.direction_to(_road_point(Vector2(stop.end).lerp(next,.05)))
+					break
+			town_streets.turning_apron(at, heading)
+			serviced[at] = true
 	var paving := Node3D.new()
 	paving.name = "TownPaving"
 	buildings_root.add_child(paving)
@@ -478,16 +498,17 @@ func _dress_traffic(dressed: Traffic) -> void:
 	dressed.warp = _road_point
 	dressed.vehicle_factory = func(kind: String) -> Node3D: return DistrictArt.vehicle(kind)
 	dressed.surface_height = _paving_height
+	dressed.paving_width = town_streets.driving_half_width
 	dressed.keep_right = 1.6 * DistrictPlan.UNIT
 	dressed.speed = 0.85
 
 
-func _town_road(a: Vector3, b: Vector3) -> void:
+func _town_road(a: Vector3, b: Vector3, kind: String) -> void:
 	# A generated town paves its roads once built (`_finish_town_streets`); bridges follow the
 	# bent road.
 	var from := Vector2(a.x, a.z)
 	var to := Vector2(b.x, b.z)
-	town_roads.append([PackedVector2Array([from, to]), "lane"])
+	town_roads.append([PackedVector2Array([from, to]), kind])
 	var pieces: int = maxi(1, ceili(from.distance_to(to) / 1.6))
 	for index: int in range(pieces):
 		var p0: Vector2 = _road_point(from.lerp(to, float(index) / pieces))

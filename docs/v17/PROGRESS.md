@@ -1,5 +1,13 @@
 # Colony Charter — Progress
 
+## 1.12.13 — Grounded traffic and four-lane arterials
+
+Refreshing orbital markers while a surveyed district was visible could reset its terrain grid dimensions. Wheels then sampled the ungraded terrain while the asphalt stayed on the graded mesh. Orbital overlays now read the local survey without resetting the active district. Vehicles use the finished paving and their wheel positions for height, pitch and roll.
+
+The main street and outbound arterial have two lanes in each direction. Through-road markings and footways follow the widened cross-section, and vehicle routes follow directional lanes through intersections. Residential access, loading yards and footpaths keep their own widths.
+
+Long vehicles slow before a bend, follow a curved path past the kerb and have space to turn at their stops. Individual tyres and hubs follow the local road surface under the chassis.
+
 ## 1.12.12 — Breaking surf and a distant orbital sun
 
 Coastal districts use the final terrain heights to locate the waterline. Swells lift the water surface, short ripples cross them, and broken foam fronts approach the shore. Water depth controls the change from green shallows to blue offshore water. The regional capture script can record the same harbour at three camera distances from a saved expedition.

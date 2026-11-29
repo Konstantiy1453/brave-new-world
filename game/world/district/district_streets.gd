@@ -46,6 +46,7 @@ uniform float grain = 0.11;
 uniform bool road = false;
 uniform sampler2D aggregate : filter_linear_mipmap_anisotropic, repeat_enable;
 uniform float metres_per_unit = 16.6;
+uniform float arterial_lane_m = 3.5;
 varying vec2 at;
 float hash(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33);
 	return fract((q.x + q.y) * q.z); }
@@ -68,17 +69,31 @@ void fragment() {
 	float middle = value_noise(at * 2.1) - .5;
 	float variation = 1.0 + grain * (coarse * .86 + middle * .52 + fine * .54);
 	float roughness = .92;
+	vec3 finish = tint.rgb;
 	if (road) {
 		vec2 tile = texture(aggregate, at / 3.2).rg;
 		float across = abs(UV.x);
-		float lane = .52 * UV.y;
+		bool arterial = UV.y >= 2.0 * arterial_lane_m;
+		float lane = arterial ? (floor(min(across / arterial_lane_m, 1.0)) + 0.5) * arterial_lane_m : .5 * UV.y;
 		float wheel = abs(abs(across - lane) - .72);
-		float wheel_wear = 1. - smoothstep(.09,.48,wheel);
-		float rim = smoothstep(.75,1.,across / max(UV.y,.1));
+		float wheel_wear = (1. - smoothstep(.09,.48,wheel)) * UV2.y;
+		float rim = smoothstep(.75,1.,across / max(UV.y,.1)) * UV2.y;
 		variation = 1.0 + .76*(tile.r-.49) + .095*coarse + .065*rim - .065*wheel_wear;
 		roughness = clamp(.76 + .24*(tile.g-.55) - .06*wheel_wear, .62, .94);
+		if (arterial) {
+			// Paint shares the asphalt triangles and its relief, even on cross-slopes.
+			float aa = max(fwidth(UV.x), .025);
+			float centre = 1.0 - smoothstep(.065, .065 + aa, abs(across - .16));
+			float divider = 1.0 - smoothstep(.075, .075 + aa, abs(across - arterial_lane_m));
+			float shoulder = 1.0 - smoothstep(.07, .07 + aa, abs(across - arterial_lane_m * 2.0));
+			float dash = abs(mod(UV2.x, 9.0) - 4.5);
+			divider *= 1.0 - smoothstep(1.5, 1.5 + max(fwidth(UV2.x), .05), dash);
+			float coverage = UV2.y * min(1.0, .15 / aa);
+			finish = mix(finish, vec3(.73, .49, .16), centre * coverage);
+			finish = mix(finish, vec3(.69, .71, .67), max(divider, shoulder) * coverage);
+		}
 	}
-	ALBEDO = tint.rgb * variation;
+	ALBEDO = finish * variation;
 	ROUGHNESS = roughness;
 	SPECULAR = .24;
 }
@@ -89,6 +104,10 @@ static var _materials: Dictionary = {}
 static var _aggregate: Texture2D
 
 const JUNCTION_CELL: float = 1.5
+const CURB_RADIUS_M: float = 5.5
+# Lateral extensions in metres at the left and right edges of the arterial being drawn.
+var curb_returns := PackedVector2Array()
+var curb_half_m: float
 var buffers: Dictionary = {}
 var runs: Array = []
 var carriageways: Dictionary = {}
@@ -110,6 +129,61 @@ func _init(height: Callable, on_land: Callable = Callable()) -> void:
 		var st := SurfaceTool.new()
 		st.begin(Mesh.PRIMITIVE_TRIANGLES)
 		buffers[key] = st
+
+
+## A gate can continue the same centreline as a town road. Paint and pave the widest
+## section once; include the narrower local road from the point where the highway ends.
+static func coalesce_roads(entries: Array) -> Array:
+	var arterials: Array = []
+	var result: Array = []
+	for entry: Array in entries:
+		if entry[1] != "through":
+			continue
+		var points: PackedVector2Array = entry[0]
+		var low: Vector2 = points[0].min(points[-1])
+		var high: Vector2 = points[0].max(points[-1])
+		var horizontal: bool = is_equal_approx(low.y, high.y)
+		for i: int in range(arterials.size() - 1, -1, -1):
+			var known: PackedVector2Array = arterials[i]
+			var same_line: bool = (is_equal_approx(low.y, known[0].y) and is_equal_approx(known[0].y, known[1].y)
+				if horizontal else is_equal_approx(low.x, known[0].x) and is_equal_approx(known[0].x, known[1].x))
+			if same_line and low.x <= known[1].x and high.x >= known[0].x and low.y <= known[1].y and high.y >= known[0].y:
+				low = low.min(known[0])
+				high = high.max(known[1])
+				arterials.remove_at(i)
+		arterials.append(PackedVector2Array([low, high]))
+	for run: PackedVector2Array in arterials:
+		result.append([run, "through"])
+	for entry: Array in entries:
+		if entry[1] == "through":
+			continue
+		var points: PackedVector2Array = entry[0]
+		for i: int in range(points.size() - 1):
+			var a: Vector2 = points[i]
+			var b: Vector2 = points[i+1]
+			var delta: Vector2 = b-a
+			if delta.length_squared() < 0.000001:
+				continue
+			var intervals: Array[Vector2] = [Vector2(0, 1)]
+			for run: PackedVector2Array in arterials:
+				if absf((run[0]-a).cross(delta)) > .0001 or absf((run[1]-a).cross(delta)) > .0001:
+					continue
+				var t0: float = (run[0]-a).dot(delta) / delta.length_squared()
+				var t1: float = (run[1]-a).dot(delta) / delta.length_squared()
+				for j: int in range(intervals.size()-1, -1, -1):
+					var t: Vector2 = intervals[j]
+					var lo: float = maxf(t.x, minf(t0, t1))
+					var hi: float = minf(t.y, maxf(t0, t1))
+					if hi <= lo:
+						continue
+					intervals.remove_at(j)
+					if lo - t.x > .0001:
+						intervals.append(Vector2(t.x, lo))
+					if t.y - hi > .0001:
+						intervals.append(Vector2(hi, t.y))
+			for t: Vector2 in intervals:
+				result.append([PackedVector2Array([a.lerp(b,t.x), a.lerp(b,t.y)]), entry[1]])
+	return result
 
 
 ## A street along a bent polyline: "through" (paved, footways, centre line), "lane" or "works"
@@ -162,15 +236,136 @@ func _queue_run(path: PackedVector2Array, points: PackedVector2Array, kind: Stri
 		var b: Vector2 = points[i + 1]
 		if a.distance_squared_to(b) < .000001:
 			continue
-		var low := Vector2i(((a.min(b) - Vector2.ONE * radius) / JUNCTION_CELL).floor())
-		var high := Vector2i(((a.max(b) + Vector2.ONE * radius) / JUNCTION_CELL).floor())
-		var segment: Array = [owner, a, b, (b - a).normalized(), radius * radius]
+		var search_radius: float = radius + CURB_RADIUS_M * DistrictPlan.UNIT
+		var low := Vector2i(((a.min(b) - Vector2.ONE * search_radius) / JUNCTION_CELL).floor())
+		var high := Vector2i(((a.max(b) + Vector2.ONE * search_radius) / JUNCTION_CELL).floor())
+		var segment: Array = [owner, a, b, (b - a).normalized(), radius * radius, half * DistrictPlan.UNIT]
 		for row: int in range(low.y, high.y + 1):
 			for column: int in range(low.x, high.x + 1):
 				var cell := Vector2i(column, row)
 				if not carriageways.has(cell):
 					carriageways[cell] = []
 				carriageways[cell].append(segment)
+
+
+## Width of the finished drivable strip under this point. Heading selects a road at junctions.
+## Keep the index with the district so new trips use the same clipped runs as the paving.
+func driving_half_width(at: Vector2, heading: Vector2 = Vector2.ZERO) -> float:
+	var width: float = 0.0
+	var closest: float = INF
+	for segment: Array in carriageways.get(Vector2i((at / JUNCTION_CELL).floor()), []):
+		if heading != Vector2.ZERO and absf(heading.dot(segment[3])) < 0.82:
+			continue
+		var foot: Vector2 = Geometry2D.get_closest_point_to_segment(at, segment[1], segment[2])
+		var half: float = segment[5]
+		var distance: float = at.distance_squared_to(foot)
+		if distance > half * half:
+			continue
+		if heading == Vector2.ZERO:
+			width = maxf(width, half)
+		elif distance < closest + .000004:
+			width = maxf(width, half) if absf(closest-distance) <= .000004 else half
+			closest = minf(closest, distance)
+	return width
+
+
+## A delivery stop on a narrow street needs room for the rear axle to swing around.
+## Widen the paving to each side of the access, tapering the turnout into the existing lane.
+func turning_apron(at: Vector2, heading: Vector2) -> void:
+	var nearest: float = INF
+	var along := Vector2.ZERO
+	var half: float = 0.0
+	for segment: Array in carriageways.get(Vector2i((at / JUNCTION_CELL).floor()), []):
+		if not heading.is_zero_approx() and absf(heading.dot(segment[3])) < .82:
+			continue
+		var foot: Vector2 = Geometry2D.get_closest_point_to_segment(at, segment[1], segment[2])
+		var distance: float = at.distance_squared_to(foot)
+		if distance < nearest:
+			nearest = distance
+			along = segment[3]
+			half = segment[5]
+	if nearest > .01 or half >= 6.0 * DistrictPlan.UNIT:
+		return
+	var side := Vector2(-along.y, along.x)
+	var unit: float = DistrictPlan.UNIT
+	var rows := PackedVector2Array()
+	for i: int in range(-8, 9):
+		var metres: float = 2.0 * i
+		var width: float = lerpf(6.55, half / unit, smoothstep(11.0, 16.0, absf(metres)))
+		var centre: Vector2 = at + along * metres * unit
+		var left: Vector2 = centre - side * width * unit
+		var right: Vector2 = centre + side * width * unit
+		for j: int in range(5):
+			var sample: Vector2 = left.lerp(right, .25*j)
+			if dry.is_valid() and not dry.call(sample):
+				return
+			rows.append(sample)
+	var st: SurfaceTool = buffers.asphalt
+	# Below the existing lane and above the terrain. The traffic contact mesh includes both.
+	var lift: float = .082 * unit
+	for i: int in range(16):
+		for j: int in range(4):
+			var idx: int = 5*i+j
+			for k: int in [idx, idx+5, idx+1, idx+1, idx+5, idx+6]:
+				st.set_normal(Vector3.UP)
+				st.set_uv(Vector2((j - 2.0)*2.5, 3.0))
+				st.set_uv2(Vector2.ZERO)
+				st.add_vertex(_surface(rows[k], lift))
+	var footprint := PackedVector2Array([at - along * 11.0 * unit, at + along * 11.0 * unit])
+	paved.append([footprint, 6.55 * unit])
+	edges.append([footprint, 6.55 * unit, 1])
+
+
+## Two strips meeting at their ends leave an open wedge outside an elbow. Give the
+## junction a continuous paved cap for the swept wheels of a turning bus or lorry.
+func close_bends() -> void:
+	var seen: Dictionary = {}
+	for run: Array in runs:
+		if run[2] not in ["lane", "works", "loading"]:
+			continue
+		var path: PackedVector2Array = run[0]
+		for at: Vector2 in [path[0], path[-1]]:
+			if seen.has(at):
+				continue
+			seen[at] = true
+			var heading := Vector2.ZERO
+			var corner: bool = false
+			var half: float = 0.0
+			for segment: Array in carriageways.get(Vector2i((at / JUNCTION_CELL).floor()), []):
+				var foot: Vector2 = Geometry2D.get_closest_point_to_segment(at, segment[1], segment[2])
+				if at.distance_squared_to(foot) > .0004:
+					continue
+				half = maxf(half, segment[5])
+				if heading.is_zero_approx():
+					heading = segment[3]
+				elif absf(heading.dot(segment[3])) < .74:
+					corner = true
+			if corner and half < 6.0 * DistrictPlan.UNIT:
+				# Reserve a 6.8 m wheel-sweep radius for the longest district bus.
+				_round_cap(at, maxf(6.8 * DistrictPlan.UNIT, half + 3.0 * DistrictPlan.UNIT))
+
+
+func _round_cap(at: Vector2, radius: float) -> void:
+	var ring := PackedVector2Array()
+	for i: int in range(20):
+		var direction: Vector2 = Vector2.from_angle(TAU * i / 20.0)
+		var p: Vector2 = at + radius * direction
+		if dry.is_valid() and (not dry.call(p) or not dry.call(at.lerp(p,.5))):
+			return
+		ring.append(p)
+	var lift: float = .082 * DistrictPlan.UNIT
+	var st: SurfaceTool = buffers.asphalt
+	for i: int in range(ring.size()):
+		var a: Vector2 = ring[i]
+		var b: Vector2 = ring[(i+1) % ring.size()]
+		for p: Vector2 in [at, at.lerp(a,.5), at.lerp(b,.5), at.lerp(a,.5), a, b, at.lerp(a,.5), b, at.lerp(b,.5)]:
+			st.set_normal(Vector3.UP)
+			st.set_uv(Vector2(0, 3))
+			st.set_uv2(Vector2.ZERO)
+			st.add_vertex(_surface(p, lift))
+	var middle := PackedVector2Array([at, at+Vector2(.001,0)])
+	paved.append([middle,radius])
+	edges.append([middle,radius,1])
 
 
 func _crossing(at: Vector2, heading: Vector2) -> bool:
@@ -184,7 +379,64 @@ func _crossing(at: Vector2, heading: Vector2) -> bool:
 	return false
 
 
+## The circular inside kerb is tangent to both arms of the junction. Check the road
+## beyond each verge separately, so the closed side of a T keeps its straight footway.
+func curb_return_m(at: Vector2, outward: Vector2, half_m: float) -> float:
+	var radius_m: float = minf(CURB_RADIUS_M, half_m)
+	var probe: Vector2 = at + outward * ((half_m + radius_m) * DistrictPlan.UNIT)
+	var gap_m: float = radius_m
+	for segment: Array in carriageways.get(Vector2i((probe / JUNCTION_CELL).floor()), []):
+		if absf(outward.dot(segment[3])) < 0.72 or float(segment[5]) > half_m * DistrictPlan.UNIT + .001:
+			continue
+		var foot: Vector2 = Geometry2D.get_closest_point_to_segment(probe, segment[1], segment[2])
+		if (foot - at).dot(outward) <= half_m * DistrictPlan.UNIT:
+			continue
+		var edge: float = (probe.distance_to(foot) - float(segment[5])) * DistrictPlan.METRES_PER_UNIT
+		gap_m = minf(gap_m, maxf(edge, 0.0))
+	var d: float = radius_m - gap_m
+	var extension: float = radius_m - sqrt(maxf(0.0, radius_m * radius_m - d * d))
+	if extension > 0.0 and dry.is_valid():
+		for extra: float in [0.0, FOOTWAY_M]:
+			if not dry.call(at + outward * ((half_m + extension + extra) * DistrictPlan.UNIT)):
+				return 0.0
+	return extension
+
+
+func _curb_pair(path: PackedVector2Array, i: int, half: float) -> Vector2:
+	var side: Vector2 = _side(path, i)
+	return Vector2(curb_return_m(path[i], -side, half), curb_return_m(path[i], side, half))
+
+
 func _pave(path: PackedVector2Array, points: PackedVector2Array, kind: String, half: float) -> void:
+	curb_returns.clear()
+	curb_half_m = half
+	if kind in ["through", "lane", "works", "loading"]:
+		var refined := PackedVector2Array([path[0]])
+		var previous: Vector2 = _curb_pair(path, 0, half)
+		for i: int in range(1, path.size()):
+			var next: Vector2 = _curb_pair(path, i, half)
+			if previous != Vector2.ZERO or next != Vector2.ZERO:
+				refined.append(path[i - 1].lerp(path[i], 0.3333))
+				refined.append(path[i - 1].lerp(path[i], 0.6667))
+			refined.append(path[i])
+			previous = next
+		path = refined
+		for i: int in range(path.size()):
+			curb_returns.append(_curb_pair(path, i, half))
+		# The same curved sidewalk edges exclude trees and rocks at the corner.
+		var shoulder: float = FOOTWAY_M if kind == "through" else SHOULDER_M
+		for flank: int in range(2):
+			var verge := PackedVector2Array()
+			for i: int in range(path.size()):
+				var extension: float = curb_returns[i][flank]
+				if extension > 0.01:
+					var outward: Vector2 = _side(path, i) * (-1.0 if flank == 0 else 1.0)
+					verge.append(path[i] + outward * ((half + extension) * DistrictPlan.UNIT))
+				elif not verge.is_empty():
+					edges.append([verge, shoulder * DistrictPlan.UNIT, 2])
+					verge = PackedVector2Array()
+			if not verge.is_empty():
+				edges.append([verge, shoulder * DistrictPlan.UNIT, 2])
 	match kind:
 		"walk":
 			_ribbon(path, "walk", -half, half)
@@ -197,7 +449,12 @@ func _pave(path: PackedVector2Array, points: PackedVector2Array, kind: String, h
 			paved.append([path, half * DistrictPlan.UNIT])
 			edges.append([points, (half + SHOULDER_M * 2.0) * DistrictPlan.UNIT, 1])
 		_:
-			_ribbon(path, "asphalt", -half, half)
+			# Sampling each lane separately seats the whole cross section against a sloped intersection.
+			var bands: int = ceili(half * 2.0 / DistrictPlan.ARTERIAL_LANE_M)
+			for band: int in range(bands):
+				var left: float = lerpf(-half, half, float(band) / bands)
+				var right: float = lerpf(-half, half, float(band + 1) / bands)
+				_ribbon(path, "asphalt", left, right, half)
 			_ribbon(path, "gutter", -half, -half + GUTTER_M)
 			_ribbon(path, "gutter", half - GUTTER_M, half)
 			if kind == "through":
@@ -205,7 +462,6 @@ func _pave(path: PackedVector2Array, points: PackedVector2Array, kind: String, h
 				_ribbon(path, "walk", -half - FOOTWAY_M, -half)
 				_ribbon(path, "edge", half, half + .18)
 				_ribbon(path, "edge", -half - .18, -half)
-				_centre_line(path)
 				paved.append([path, (half + FOOTWAY_M) * DistrictPlan.UNIT])
 				edges.append([points, (half + .18) * DistrictPlan.UNIT, 0])
 				edges.append([points, (half + FOOTWAY_M) * DistrictPlan.UNIT, 2])
@@ -222,7 +478,6 @@ func commit(parent: Node3D) -> void:
 		current_run = index
 		var run: Array = runs[index]
 		_pave(run[0], run[1], run[2], run[3])
-	carriageways.clear()
 	runs.clear()
 	for key: String in buffers:
 		var st: SurfaceTool = buffers[key]
@@ -273,57 +528,83 @@ static func material(key: String) -> ShaderMaterial:
 
 ## A strip from `left` to `right` metres across the path, as the reference's `_strip`: UV.x the
 ## distance across in metres, UV.y half the strip's width in metres.
-func _ribbon(path: PackedVector2Array, key: String, left: float, right: float) -> void:
+func _ribbon(path: PackedVector2Array, key: String, left: float, right: float, carriage_half: float = 0.0) -> void:
 	var st: SurfaceTool = buffers[key]
 	var lift: float = float(LIFT_M.get(key, .12)) * DistrictPlan.UNIT
 	var lo: float = minf(left, right)
 	var hi: float = maxf(left, right)
-	var half_span: float = .5 * (hi - lo)
+	var half_span: float = maxf(carriage_half, .5 * (hi - lo))
+	var distance_m: float = 0.0
 	for index: int in range(path.size() - 1):
 		var a: Vector2 = path[index]
 		var b: Vector2 = path[index + 1]
 		var side_a: Vector2 = _side(path, index)
 		var side_b: Vector2 = _side(path, index + 1)
-		if key != "asphalt":
-			var centre: Vector2 = (a + b) * .5 + (side_a + side_b) * (.25 * (lo + hi) * DistrictPlan.UNIT)
-			if _crossing(centre, (b - a).normalized()):
-				continue
-		var al: Vector3 = _surface(a + side_a * lo * DistrictPlan.UNIT, lift)
-		var ar: Vector3 = _surface(a + side_a * hi * DistrictPlan.UNIT, lift)
-		var bl: Vector3 = _surface(b + side_b * lo * DistrictPlan.UNIT, lift)
-		var br: Vector3 = _surface(b + side_b * hi * DistrictPlan.UNIT, lift)
-		var points: Array = [al, bl, ar, ar, bl, br]
-		var across: Array = [lo, lo, hi, hi, lo, hi]
+		var range_a := Vector2(lo, hi)
+		var range_b := Vector2(lo, hi)
+		if not curb_returns.is_empty():
+			range_a = _flared_edges(range_a, curb_returns[index])
+			range_b = _flared_edges(range_b, curb_returns[index + 1])
+		var al: Vector2 = a + side_a * (range_a.x * DistrictPlan.UNIT)
+		var ar: Vector2 = a + side_a * (range_a.y * DistrictPlan.UNIT)
+		var bl: Vector2 = b + side_b * (range_b.x * DistrictPlan.UNIT)
+		var br: Vector2 = b + side_b * (range_b.y * DistrictPlan.UNIT)
+		var heading: Vector2 = a.direction_to(b)
+		if key != "asphalt" and _crossing((al + ar + bl + br) * .25, heading):
+			_clip_verge(st, PackedVector2Array([al, bl, br, ar]), heading, lift)
+			continue
+		var points: Array[Vector3] = [_surface(al, lift), _surface(bl, lift), _surface(ar, lift)]
+		points.append_array([points[2], points[1], _surface(br, lift)])
+		var next_m: float = distance_m + a.distance_to(b) * DistrictPlan.METRES_PER_UNIT
+		var mark: float = 0.0 if _crossing((a + b) * .5, heading) else 1.0
+		if not curb_returns.is_empty() and curb_returns[index].length_squared() > .04:
+			mark = 0.0
+		var across: Array[float] = [range_a.x, range_b.x, range_a.y, range_a.y, range_b.x, range_b.y]
 		for corner: int in range(6):
 			st.set_normal(Vector3.UP)
 			st.set_uv(Vector2(float(across[corner]), half_span))
+			st.set_uv2(Vector2(next_m if corner in [1, 4, 5] else distance_m, mark))
 			st.add_vertex(points[corner])
+		distance_m = next_m
 
 
-## Dashes down the middle of the through road (streets06.gd: 3.25 m in every 8.8 m).
-func _centre_line(path: PackedVector2Array) -> void:
-	var st: SurfaceTool = buffers.paint
-	var lift: float = float(LIFT_M.paint) * DistrictPlan.UNIT
-	var travelled: float = 0.0
-	for index: int in range(path.size() - 1):
-		var a: Vector2 = path[index]
-		var b: Vector2 = path[index + 1]
-		var step: float = a.distance_to(b) * DistrictPlan.METRES_PER_UNIT
-		var middle: float = travelled + step * .5
-		travelled += step
-		if fmod(middle, 8.8) >= 3.25 or _crossing((a + b) * .5, (b - a).normalized()):
-			continue
-		var side_a: Vector2 = _side(path, index)
-		var side_b: Vector2 = _side(path, index + 1)
-		var w: float = .072 * DistrictPlan.UNIT
-		var al: Vector3 = _surface(a - side_a * w, lift)
-		var ar: Vector3 = _surface(a + side_a * w, lift)
-		var bl: Vector3 = _surface(b - side_b * w, lift)
-		var br: Vector3 = _surface(b + side_b * w, lift)
-		for corner: Vector3 in [al, bl, ar, ar, bl, br]:
+## Clip the end of the sidewalk to the entering carriageway. Dropping whole quads
+## leaves triangular patches of earth visible at the tangent to the rounded kerb.
+func _clip_verge(st: SurfaceTool, quad: PackedVector2Array, heading: Vector2, lift: float) -> void:
+	var polygon := PackedVector2Array()
+	var margins := PackedFloat32Array()
+	for at: Vector2 in quad:
+		var margin: float = PIECE_M * DistrictPlan.UNIT
+		for segment: Array in carriageways.get(Vector2i((at / JUNCTION_CELL).floor()), []):
+			if int(segment[0]) == current_run or absf(heading.dot(segment[3])) > .94:
+				continue
+			var foot: Vector2 = Geometry2D.get_closest_point_to_segment(at, segment[1], segment[2])
+			margin = minf(margin, at.distance_to(foot) - float(segment[5]))
+		margins.append(margin)
+	for i: int in range(4):
+		var j: int = (i + 1) % 4
+		if margins[i] >= 0.0:
+			polygon.append(quad[i])
+		if (margins[i] > 0.0) != (margins[j] > 0.0):
+			polygon.append(quad[i].lerp(quad[j], margins[i] / (margins[i] - margins[j])))
+	for i: int in range(1, polygon.size() - 1):
+		for at: Vector2 in [polygon[0], polygon[i], polygon[i + 1]]:
 			st.set_normal(Vector3.UP)
-			st.set_uv(Vector2(0.0, .072))
-			st.add_vertex(corner)
+			st.set_uv(Vector2.ZERO)
+			st.set_uv2(Vector2.ZERO)
+			st.add_vertex(_surface(at, lift))
+
+
+func _flared_edges(lateral: Vector2, extensions: Vector2) -> Vector2:
+	# The interior lane boundaries stay at their normal offsets. Only the outside
+	# asphalt band, gutter, kerb and footway follow the curved verge.
+	var limit: float = curb_half_m - GUTTER_M - .001
+	for i: int in range(2):
+		if lateral[i] <= -limit:
+			lateral[i] -= extensions.x
+		elif lateral[i] >= limit:
+			lateral[i] += extensions.y
+	return lateral
 
 
 func _surface(at: Vector2, lift: float) -> Vector3:

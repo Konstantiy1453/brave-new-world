@@ -1707,3 +1707,9 @@ factories, so the game's cycle and the payback bands stay as they are.
 
 - Sample signed water depth and distance to the shoreline on the final district terrain so that foam can advance along both sloping beaches and steep harbour banks.
 - Use the solar bearing in the camera-centred sky dome to remove orbital zoom parallax. The day/night preference still controls the overview's surface lighting.
+
+## 1.12.13 traffic and arterials
+
+- Initialise the default field when loading a world. Only the district loader may replace the dimensions and resolution that index its height grid.
+- Fit vehicle tyres to the finished road triangles so that grade and crossfall come from the same surface the player sees.
+- Give the through road and outbound highway four 3.5-metre lanes, while keeping residential spurs, works access and walkways scaled for their uses.

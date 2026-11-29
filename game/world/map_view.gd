@@ -177,6 +177,9 @@ func setup(data: Dictionary) -> void:
 	marker_filter = "all"
 	hovered_region = -1
 	world = data
+	# Initialise world-sized survey defaults before either map queries a harbour.
+	# Opening a district later installs the dimensions of its own height grid.
+	_fit_field()
 	if space_dome != null:
 		(space_dome.material_override as ShaderMaterial).set_shader_parameter(
 			"optical_sky", _uses_optical_geography()

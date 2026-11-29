@@ -326,8 +326,6 @@ func landing_camps() -> Dictionary:
 		if region < 0 or region >= world.get("regions", []).size():
 			continue
 		if not camp_cache.has(region):
-			# The district's field size clips its rivers; it depends only on the world.
-			_fit_field()
 			camp_cache[region] = (
 				landing_spot(region) if Geo.is_generated(str(world.version)) else Vector2(-6.0, 0.0)
 			)
@@ -345,7 +343,6 @@ func harbor_spots() -> Dictionary:
 		if region < 0 or region >= world.get("regions", []).size():
 			continue
 		if bool(world.regions[region].get("coast", false)):
-			_fit_field()
 			spots[region] = harbor_spot(region)
 	return spots
 
@@ -435,7 +432,6 @@ func _globe_signals() -> void:
 		var region: int = int(s.get("region", -1))
 		if signal_reading(region).is_empty():
 			continue
-		_fit_field()
 		var at: Vector2 = signal_point(region)
 		if not at.is_finite():
 			continue

@@ -252,7 +252,6 @@ func _flat_signals() -> void:
 		var region: int = int(s.get("region", -1))
 		if signal_reading(region).is_empty():
 			continue
-		_fit_field()
 		var at: Vector2 = signal_point(region)
 		if not at.is_finite():
 			continue

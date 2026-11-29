@@ -3,7 +3,7 @@ extends RefCounted
 ## approved-terrain-region/region, reference/approved-layout.json) applied to the live town.
 ## Buildings keep their plots, kinds and uids from the save; only how they are drawn changes:
 ## one metric scale for every model, the approved footprints of the fourteen reviewed kinds, street
-## widths in metres (an 8.60 m through road), and the town grid bent into gently curving streets by
+## widths in metres (four lanes on the through road), and the town grid bent into gently curving streets by
 ## one smooth displacement (`warp`) that roads, plots, traffic and lights all share. The scale puts
 ## the approved median clear space between neighbouring buildings (59.62 m) on the plot grid
 ## (site_gen.gd, plots 6 units apart). Display only: nothing here is saved or read by the rules.
@@ -20,9 +20,11 @@ const SLOT_SPACING: float = 6.0
 const MAX_WIDTH_M: float = 91.0
 ## Revision 06 enlarged every reviewed footprint by this factor (streets06.gd DISTRICT_SCALE).
 const DISTRICT_SCALE: float = 1.3
-## Street widths in metres (streets06.gd road_network, approved-layout.json roads).
+## Two 3.5 m lanes in each direction, with 0.4 m from the exterior lane to each kerb.
+const ARTERIAL_LANE_M: float = 3.5
+## All widths in metres. Residential lanes, works access and footways retain their own sections.
 const ROAD_M: Dictionary = {
-	"through": 8.6, "lane": 6.2, "works": 7.0, "loading": 6.8, "walk": 3.0, "yard": 6.4
+	"through": 4.0 * ARTERIAL_LANE_M + 0.8, "lane": 6.2, "works": 7.0, "loading": 6.8, "walk": 3.0, "yard": 6.4
 }
 ## Facade width and depth of the fourteen reviewed kinds before DISTRICT_SCALE, in metres
 ## (streets06.gd MODEL_FOOTPRINT, from the high-detail meshes' bounds).

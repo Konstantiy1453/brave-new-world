@@ -60,6 +60,7 @@ func run() -> void:
 	check(map.Geo.is_generated(str(sim.geo.version)), "the world is a generated one")
 	_landscape(map)
 	_junction()
+	_four_lanes()
 	_pads(map, sim, site)
 	_pods(map, sim, site)
 	_routes(map, sim, site)
@@ -225,6 +226,39 @@ func _waterline(map: Node3D, sim: RefCounted) -> void:
 	)
 
 
+## The two lane centres on each side fit the asphalt and reverse sides with traffic.
+func _four_lanes() -> void:
+	var straight := PackedVector2Array([Vector2(0,-10), Vector2(0,10)])
+	var streets := Streets.new(func(_x: float, _z: float) -> float: return 0.0)
+	streets.street(straight, "through")
+	var paving := Node3D.new()
+	streets.commit(paving)
+	var bounds: AABB = paving.get_node("Paving_asphalt").mesh.get_aabb()
+	check(absf(bounds.size.x * Streets.DistrictPlan.METRES_PER_UNIT - 14.8) < .01, "arterial has four 3.5 m lanes and two 0.4 m shoulders")
+	var identity: Callable = func(p: Vector2) -> Vector2: return p
+	var correct: bool = true
+	for direction: int in [-1, 1]:
+		straight.reverse()
+		for outer: bool in [false, true]:
+			var points: PackedVector2Array = Traffic.DrivingLanes.build(straight, identity, streets.driving_half_width, outer)
+			var centre_m: float = (5.25 if outer else 1.75) * -direction
+			correct = correct and points.size() >= 2
+			var sampled: int = 0
+			for at: Vector2 in points:
+				if absf(at.y) < 3.5:
+					correct = correct and absf(at.x * Streets.DistrictPlan.METRES_PER_UNIT - centre_m) < .005
+					sampled += 1
+			correct = correct and sampled > 2
+	check(correct, "inner and outer right-hand lanes served in both directions")
+	var connections: Array = Streets.coalesce_roads([
+		[PackedVector2Array([Vector2(0,-3),Vector2(0,3)]), "through"],
+		[PackedVector2Array([Vector2.ZERO,Vector2(0,5)]), "through"],
+		[PackedVector2Array([Vector2(0,2),Vector2(0,7)]), "lane"]])
+	check(connections.size() == 2 and connections[0][0][-1] == Vector2(0,5) and connections[1][0][0] == Vector2(0,5),
+		"a highway and its gate share one continuous paved span")
+	paving.free()
+
+
 ## At a T junction the sidewalk opens on the approach side only.
 func _junction() -> void:
 	var streets := Streets.new(func(_x: float, _z: float) -> float: return 0.0)
@@ -245,6 +279,10 @@ func _junction() -> void:
 				across_drive += 1
 	paving.free()
 	check(across_drive == 0 and opposite > 0, "sidewalk opens at a T junction and continues along its far side")
+	var kerb_sample := Vector2(.28, 0)
+	check(streets.curb_return_m(kerb_sample, Vector2.UP, 7.4) > 0
+		and is_zero_approx(streets.curb_return_m(kerb_sample, Vector2.DOWN, 7.4)),
+		"only the joining side of the T has a curved kerb return")
 
 
 ## Exercise the same full-width ribbons and gate construction used by a live town on

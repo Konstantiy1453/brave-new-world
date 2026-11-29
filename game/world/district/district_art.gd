@@ -6,10 +6,13 @@ extends RefCounted
 ## nodes made here face +z, as the game's models do. Widths follow revision 06 (1.3 times the
 ## models' own); the district plan sets the skyline in metres.
 
+const VehicleWheels = preload("res://world/district/vehicle_wheels.gd")
 const DistrictIO = preload("res://world/district/district_io.gd")
 const DistrictPlan = preload("res://world/district/district_plan.gd")
 
 const DIR: String = "res://assets/district/art/"
+## Overall width including the mirrors, to fit a single marked lane.
+const VEHICLE_WIDTH_M: Dictionary = {"bus": 2.90, "truck": 2.95, "van": 2.35}
 const VEHICLE_LENGTH_M: Dictionary = {"bus": 12.12, "truck": 10.105, "van": 6.155}
 ## Five kinds whose site platforms the approved revision cropped, pivots and sizes unchanged.
 const CROPPED: Array[String] = ["crew_quarters", "habitat", "lab", "clinic", "apartment"]
@@ -82,6 +85,7 @@ const GLOW: Dictionary = {
 }
 
 static var _meshes: Dictionary = {}
+static var _vehicle_parts: Dictionary = {}
 static var _materials: Dictionary = {}
 static var _textures: Dictionary = {}
 static var _units: Dictionary = {}
@@ -125,15 +129,20 @@ static func vehicle(kind: String) -> Node3D:
 	var holder := Node3D.new()
 	holder.name = "Reviewed_" + id
 	var item := MeshInstance3D.new()
-	item.mesh = mesh
+	if not _vehicle_parts.has(kind):
+		_vehicle_parts[kind] = VehicleWheels.split(mesh, _material(id, "rubber", true), _material(id, "rim", true))
+	var parts: Dictionary = _vehicle_parts[kind]
+	item.mesh = parts.body
 	item.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var bounds: AABB = mesh.get_aabb()
 	var length: float = float(VEHICLE_LENGTH_M.get(kind, 6.0)) * DistrictPlan.UNIT
 	var factor: float = length / maxf(bounds.size.z, 0.0001)
-	item.scale = Vector3.ONE * factor
+	var width: float = float(VEHICLE_WIDTH_M[kind]) * DistrictPlan.UNIT
+	item.scale = Vector3(width / bounds.size.x, factor, factor)
 	var pivot := Vector3(bounds.get_center().x, bounds.position.y, bounds.get_center().z)
 	item.position = -(item.basis * pivot)
 	_finish(item, id, true)
+	VehicleWheels.attach(parts, item, mesh)
 	holder.add_child(item)
 	return holder
 

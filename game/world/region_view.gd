@@ -747,7 +747,7 @@ func _build_road_gate(route: Dictionary, offset: float) -> void:
 	if str(route.get("variant", "")) == "shuttle":
 		_build_shuttle_pad(route, finish, direction, to, start)
 		return
-	_road(Vector3(start.x, 0, start.y), Vector3(finish.x, 0, finish.y))
+	_road(Vector3(start.x, 0, start.y), Vector3(finish.x, 0, finish.y), "through")
 	var day: int = int(state.get("day", 0))
 	if not Geo.road_building(route, day) and not Geo.road_blocked(route, day):
 		region_gates.append({"end": finish, "junction": start})
@@ -831,13 +831,13 @@ func _dry_gate_end(start: Vector2, finish: Vector2) -> Vector2:
 ## Service roads follow the height field; the same path crosses channels as a raised bridge.
 ## All sections of a town go into one mesh.
 ## A generated town's road (region_town.gd).
-func _town_road(_a: Vector3, _b: Vector3) -> void:
+func _town_road(_a: Vector3, _b: Vector3, _kind: String) -> void:
 	pass
 
 
-func _road(a: Vector3, b: Vector3) -> void:
+func _road(a: Vector3, b: Vector3, kind: String = "lane") -> void:
 	if town_streets != null:
-		_town_road(a, b)
+		_town_road(a, b, kind)
 		return
 	var count: int = maxi(1, ceili(a.distance_to(b) / 1.6))
 	for i in range(count):
@@ -1598,6 +1598,11 @@ func _build_traffic(stops: Array, offset: float, region: int) -> void:
 		"van": _vehicle_mesh("van"),
 		"bus": _vehicle_mesh("bus"),
 	}
+	# Keep the contact surface together with its district when another site is selected.
+	for path: String in ["TownPaving/Paving_asphalt", "TownPaving/Paving_yard", "TownPaving/Paving_walk", "ServiceRoads"]:
+		var road := buildings_root.get_node_or_null(path) as MeshInstance3D
+		if road != null:
+			traffic.pavement.add_mesh(road, traffic.global_transform.affine_inverse() * road.global_transform)
 	traffic.surface_height = _road_height
 	_dress_traffic(traffic)
 	traffic.street_x = offset
