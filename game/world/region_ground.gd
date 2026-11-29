@@ -317,7 +317,8 @@ func unplotted_lot(region: int, index: int, kind: String) -> Dictionary:
 
 func slot_lot(slot: Vector2, kind: String, key: int, region: int = -1) -> Dictionary:
 	var seed_value: int = district_key(region)
-	var reach: Dictionary = DistrictPlan.access(slot)
+	var half_pitch: float = DistrictLayout.PARCEL_PITCH * .5 if Geo.is_generated(str(world.version)) else DistrictPlan.LANE_OFFSET
+	var reach: Dictionary = DistrictPlan.access(slot, half_pitch)
 	var lot: Dictionary = DistrictPlan.lot(
 		slot, float(reach.lane), float(reach.yaw), kind, key, seed_value
 	)
@@ -497,7 +498,7 @@ func _district_survey(region: int) -> Dictionary:
 	for lake: Dictionary in world.get("lakes", []):
 		var at: Vector2 = _point_to_local_in(reg, float(lake.lat), float(lake.lon))
 		lakes.append({"center": at, "radius": float(lake.get("radius_degrees", .45)) * 4.0})
-	var half := Vector2(59.0, 51.0)
+	var half := Vector2(69.0, 59.0)
 	var surveyed: Dictionary = DistrictLayout.survey(plots, shore, lakes, half, reserve)
 	while surveyed.is_empty():
 		half += Vector2.ONE * DistrictLayout.PARCEL_PITCH * 2.0
@@ -698,7 +699,7 @@ func _prepare_local_rivers() -> void:
 		half_depth = half.y
 		field_width = half.x * 2.0
 		field_depth = half.y * 2.0
-		field_res = maxi(field_res, ceili(field_width / 0.86))
+		field_res = maxi(field_res, ceili(field_width / 0.98))
 	local_river_segments.clear()
 	local_lakes.clear()
 	height_field = PackedFloat32Array()
@@ -971,30 +972,48 @@ func _build_landscape(token: int) -> bool:
 		for column: int in range(columns):
 			var index: int = row * columns + column
 			vertices[index] = Vector3(xs[column], relief[index], zs[row])
-	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	for row: int in range(rows - 1):
-		for column: int in range(columns - 1):
-			for corner: Vector2i in [
-				Vector2i(0, 0),
-				Vector2i(1, 0),
-				Vector2i(0, 1),
-				Vector2i(1, 0),
-				Vector2i(1, 1),
-				Vector2i(0, 1)
-			]:
-				var index: int = (row + corner.y) * columns + column + corner.x
-				st.set_color(colors[index])
-				st.add_vertex(vertices[index])
+	# Adjacent cells share colour, height and normal at every corner. Keep one GPU vertex
+	# per survey point even on the coarse horizon rings.
+	var normals := PackedVector3Array()
+	normals.resize(vertices.size())
+	var indices := PackedInt32Array()
+	indices.resize((rows - 1) * (columns - 1) * 6)
+	for row: int in range(rows):
+		var north: int = maxi(row - 1, 0)
+		var south: int = mini(row + 1, rows - 1)
+		for column: int in range(columns):
+			var n: int = row * columns + column
+			var west: int = maxi(column - 1, 0)
+			var east: int = mini(column + 1, columns - 1)
+			var sx: float = (relief[row * columns + east] - relief[row * columns + west]) / (xs[east] - xs[west])
+			var sz: float = (relief[south * columns + column] - relief[north * columns + column]) / (zs[south] - zs[north])
+			normals[n] = Vector3(-sx, 1.0, -sz).normalized()
+			if row == rows - 1 or column == columns - 1:
+				continue
+			var k: int = (row * (columns - 1) + column) * 6
+			indices[k] = n
+			indices[k + 1] = n + 1
+			indices[k + 2] = n + columns
+			indices[k + 3] = n + 1
+			indices[k + 4] = n + columns + 1
+			indices[k + 5] = n + columns
 		if row % TRIANGLE_ROWS == TRIANGLE_ROWS - 1:
 			await get_tree().process_frame
 			if token != region_load_token:
 				return false
-	st.generate_normals()
+	var arrays: Array = []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = vertices
+	arrays[Mesh.ARRAY_COLOR] = colors
+	arrays[Mesh.ARRAY_NORMAL] = normals
+	arrays[Mesh.ARRAY_INDEX] = indices
+	var landscape := ArrayMesh.new()
+	landscape.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
 	var terrain := MeshInstance3D.new()
 	terrain.name = "Landscape"
-	terrain.mesh = st.commit()
+	terrain.mesh = landscape
 	ground_material = DistrictGround.material(false)
+	ground_material.set_shader_parameter("local_sea", sea_level() if field_has_sea else -1000.0)
 	if bool(site.land):
 		DistrictGround.set_site(ground_material, float(site.temperature), float(site.rainfall))
 	mats["district_ground"] = ground_material
@@ -1107,7 +1126,11 @@ static func _clear_waterline(
 		if absf(depth) >= WATERLINE_BAND:
 			continue
 		var fade: float = 1.0 - smoothstep(0.0, WATERLINE_BAND, absf(depth))
-		relief[index] += lip * tanh(depth / WATERLINE_REACH) * fade
+		if lip == WATERLINE_LIP_23:
+			# A linear near-shore grade preserves where a triangle crosses sea level.
+			relief[index] += depth * 2.35 * (1.0 - smoothstep(0.10, WATERLINE_BAND, absf(depth)))
+		else:
+			relief[index] += lip * tanh(depth / WATERLINE_REACH) * fade
 
 
 ## No walls: neighbouring vertices of the whole grid never differ by more than STEP_LIMIT; a
@@ -1470,9 +1493,23 @@ func _build_sea() -> void:
 	if Geo.is_generated(str(world.version)):
 		# Under the whole landscape and on to the horizon.
 		plane.size = Vector2(field_width, field_depth) + Vector2.ONE * (APRON_REACH * 2.0 + 200.0)
-	var sea := _mesh(
-		surface, plane, Vector3(0, sea_height, 0), _water_material("sea", Color("285e76"))
-	)
+	var water: ShaderMaterial = _water_material("sea", Color("285e76"))
+	if Geo.is_generated(str(world.version)) and not height_field.is_empty():
+		# Signed depth is from the final graded terrain. The same wet edge is visible
+		# from overhead and at the low street camera, including surveyed harbours.
+		var side: int = field_res + 1
+		var depths := PackedByteArray()
+		depths.resize(side * side)
+		for k: int in range(depths.size()):
+			depths[k] = clampi(roundi(128.0 + (sea_height - height_field[k]) * 30.0), 0, 255)
+		var image := Image.create_from_data(side, side, false, Image.FORMAT_L8, depths)
+		water = ShaderMaterial.new()
+		water.shader = preload("res://world/district/coastal_water.gdshader")
+		water.set_shader_parameter("depth_map", ImageTexture.create_from_image(image))
+		water.set_shader_parameter("field_size", Vector2(field_width, field_depth))
+		water.set_shader_parameter("noise3d", Shaders.noise_texture())
+	var sea := _mesh(surface, plane, Vector3(0, sea_height, 0), water)
+	sea.name = "Sea"
 	sea.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 

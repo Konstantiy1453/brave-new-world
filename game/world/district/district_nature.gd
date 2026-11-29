@@ -36,11 +36,15 @@ const ROCK_NEAR_M: float = 120.0
 const ROCK_FIELD_M: float = 600.0
 const CHIP_M: float = 200.0
 const BRANCH_M: float = 300.0
+## The renderer measures a MultiMesh batch at node scale; plant size lives in each instance's basis.
+## Use the largest tree/shrub scale to keep the closest shapes detailed throughout the screen-space LOD range.
+const TREE_LOD_BIAS: float = SOURCE_SCALE * DistrictPlan.UNIT * 1.1
+const SHRUB_LOD_BIAS: float = SOURCE_SCALE * DistrictPlan.UNIT * 0.64
 const SHRUB_M: float = 200.0
 const SHRUB_CROWN_M: float = 700.0
 const TUSSOCK_M: float = 700.0
 const FINE_GRASS_M: float = 150.0
-const NEAR_SECTOR_M: float = 75.0
+const NEAR_SECTOR_M: float = 95.0
 const FAR_SECTOR_M: float = 300.0
 ## The share of rock points that become weathered boulders in play (the rest stay open ground).
 const BOULDER_SHARE: float = 0.45
@@ -260,7 +264,7 @@ class Scatter:
 		var metres: float = DistrictPlan.METRES_PER_UNIT
 		var unit: float = DistrictPlan.UNIT
 		var area_km2: float = (half_width * 2.0 * metres) * (half_depth * 2.0 * metres) / 1e6
-		var candidates: int = int(area_km2 * CANDIDATES_PER_KM2)
+		var candidates: int = mini(59000, int(area_km2 * CANDIDATES_PER_KM2))
 		counts.candidates = candidates
 		for _k: int in range(candidates):
 			var p := Vector2(
@@ -315,13 +319,13 @@ class Scatter:
 			var scale: float = 0.0
 			var radius: float = 0.0
 			if (
-				t < .103 * roadshade * clampf(0.3 + forest * 1.6, 0.0, 1.6)
-				and canopy > .14
+				t < .132 * roadshade * clampf(0.3 + forest * 1.6, 0.0, 1.6)
+				and canopy > .085
 				and far_m > 11.9
 				and chance > .44 * close
 			):
 				kind = "tree"
-				scale = lerpf(.49, .82, size_roll) * (1.0 - .18 * close)
+				scale = lerpf(.58, .96, size_roll) * (1.0 - .18 * close)
 				radius = 4.45
 			elif t < .15 and canopy + .31 * cluster > .012 and far_m > 4.2 and green > .12:
 				kind = "shrub"
@@ -518,9 +522,10 @@ class Scatter:
 			return
 		var unit: float = DistrictPlan.UNIT
 		var anchors: Array[Vector2] = []
-		for i: int in range(8):
-			var angle: float = TAU * (float(i) + rng.randf_range(-.18, .18)) / 8.0
-			anchors.append(centre + Vector2.from_angle(angle) * (core_radius * 1.14 + 3.0))
+		for i: int in range(16):
+			var angle: float = TAU * (float(i) + rng.randf_range(-.32, .32)) / 16.0
+			var radius: float = core_radius + rng.randf_range(2.6, 13.8)
+			anchors.append(centre + Vector2.from_angle(angle) * radius)
 		var dwellings: Array[Vector2] = []
 		for lot: Dictionary in lots:
 			if str(lot.kind) not in DWELLINGS:
@@ -616,18 +621,18 @@ static func _commit(parent: Node3D, bag: Dictionary) -> void:
 		var label: String = "Nature_%d_%d_%d" % [kind, key.y, key.z]
 		if kind < KIND_SHRUB:
 			var source: String = "CC_TREE_SOURCE_%02d" % (kind - KIND_TREE)
-			var branches: ArrayMesh = _env_mesh(source + "_BRANCH_NETWORK")
-			_batch(parent, label, list, branches, _bark(), 0.0, BRANCH_M, false)
+			var branches: ArrayMesh = _foliage_mesh(source + "_BRANCH_NETWORK")
+			_batch(parent, label, list, branches, _bark(), 0.0, BRANCH_M, false, TREE_LOD_BIAS)
 		elif kind == KIND_SHRUB:
-			var stems: ArrayMesh = _env_mesh("CC_SHRUB_SOURCE_BRANCH_NETWORK")
-			_batch(parent, label, list, stems, _bark(), 0.0, SHRUB_M, false)
+			var stems: ArrayMesh = _foliage_mesh("CC_SHRUB_SOURCE_BRANCH_NETWORK")
+			_batch(parent, label, list, stems, _bark(), 0.0, SHRUB_M, false, SHRUB_LOD_BIAS)
 		elif kind >= KIND_CROWN and kind < KIND_SHRUB_CROWN:
 			var source: String = "CC_TREE_SOURCE_%02d" % (kind - KIND_CROWN)
-			var crown: ArrayMesh = _env_mesh(source + "_CURVED_LEAF_CROWN_SPRAYS")
-			_batch(parent, label, list, crown, _leaves())
+			var crown: ArrayMesh = _foliage_mesh(source + "_CURVED_LEAF_CROWN_SPRAYS")
+			_batch(parent, label, list, crown, _leaves(), 0.0, 0.0, true, TREE_LOD_BIAS)
 		elif kind == KIND_SHRUB_CROWN:
-			var leaves: ArrayMesh = _env_mesh("CC_SHRUB_SOURCE_CURVED_LEAF_CROWN_SPRAYS")
-			_batch(parent, label, list, leaves, _leaves(), 0.0, SHRUB_CROWN_M)
+			var leaves: ArrayMesh = _foliage_mesh("CC_SHRUB_SOURCE_CURVED_LEAF_CROWN_SPRAYS")
+			_batch(parent, label, list, leaves, _leaves(), 0.0, SHRUB_CROWN_M, true, SHRUB_LOD_BIAS)
 		elif kind == KIND_TUSSOCK:
 			var tuft: ArrayMesh = _env_mesh("CC_GRASS_SOURCE")
 			var straw: StandardMaterial3D = _plain("tussock", "898155", true)
@@ -669,7 +674,8 @@ static func _batch(
 	material: Material,
 	begin_m: float = 0.0,
 	end_m: float = 0.0,
-	shadows: bool = true
+	shadows: bool = true,
+	lod_bias: float = 1.0
 ) -> void:
 	if mesh == null or list.is_empty():
 		return
@@ -685,11 +691,20 @@ static func _batch(
 	node.name = label
 	node.multimesh = group
 	node.material_override = material
+	node.lod_bias = lod_bias
 	node.visibility_range_begin = begin_m * DistrictPlan.UNIT
 	node.visibility_range_end = end_m * DistrictPlan.UNIT
 	if not shadows:
 		node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	parent.add_child(node)
+
+
+## The approved branches and crowns with screen-space LOD indices baked from the same geometry.
+static func _foliage_mesh(id: String) -> ArrayMesh:
+	var path: String = ENV_DIR + id + ".res"
+	if not _meshes.has(path):
+		_meshes[path] = load(path) as ArrayMesh
+	return _meshes[path]
 
 
 ## A plant or outcrop mesh of the approved district (terrain07.gd `_mesh`).

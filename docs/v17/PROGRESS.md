@@ -1,5 +1,11 @@
 # Colony Charter — Progress
 
+## 1.12.11 — District coast, skyline and orbital daylight
+
+Generated districts start at 138 × 118 units. Coastal highways and footways use a dry-width test, and sea routes use the harbour. Shared terrain vertices, instanced street lamps and screen-space building LODs support the larger scene. Occupied windows and entrance lights follow the local sky. The globe shows a diffuse stellar glare along the projected day-side bearing. Moving weather and the local horizon render in Compatibility and Forward+.
+
+Eight building kinds have new 3ds Max meshes. The editable Max scene, FBX and Chinese modelling brief are in `art-assets/district-1.12.11/`. Construction sites and upgrade extensions use the existing game states.
+
 ## 1.12.10 — First landing survey
 
 Before their first settlement, players can compare exact shallow mineral reserves, buildable plots and soil fertility on either map. Free placement uses the same site generator as founding. Tutorial sites use their existing plots.

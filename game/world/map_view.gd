@@ -3,21 +3,23 @@ extends "res://world/planet_view.gd"
 
 const SUN_ROTATION: Vector3 = Vector3(-26, -46, 0)
 const DAY_AMBIENT: Color = Color("8aacbe")
-const NIGHT_AMBIENT: Color = Color("4a6a96")
+const NIGHT_AMBIENT: Color = Color("738eb1")
 const DAY_SKY: Color = Color("080f1c")
 const NIGHT_SKY: Color = Color("03070f")
 ## Deep space on the globe: the dome's radius, and the star's distance and size (scene units).
 const SPACE_RADIUS: float = 320.0
 const STAR_DISTANCE: float = 200.0
-const STAR_SIZE: float = 170.0
 const SPACE_SHADER: String = """
 shader_type spatial;
 render_mode unshaded, cull_front, depth_draw_never, fog_disabled, shadows_disabled;
 uniform bool optical_sky = false;
 uniform vec3 band_normal = vec3(0.32, 0.86, 0.40);
+uniform vec3 star_direction = vec3(0.0, 0.0, -1.0);
 varying vec3 dir;
+varying vec3 world_point;
 void vertex() {
 	dir = normalize(VERTEX);
+	world_point = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 }
 float hash(vec3 p) {
 	p = fract(p * 0.3183099 + 0.1);
@@ -66,7 +68,13 @@ void fragment() {
 		col = col * 0.64 + vec3(0.002, 0.005, 0.013);
 		if (!OUTPUT_IS_SRGB) { col = pow(col, vec3(2.2)); }
 	}
-	ALBEDO = col;
+	// The photosphere and bloom live in the background itself, including on Compatibility.
+	float separation = max(0.0, 1.0 - dot(normalize(world_point - CAMERA_POSITION_WORLD), star_direction));
+	float core = exp(-separation * 1180.0);
+	float glow = exp(-separation * 155.0);
+	float halo = exp(-separation * 43.0);
+	ALBEDO = col + vec3(2.8, 2.64, 2.25) * core + vec3(0.94, 0.65, 0.38) * glow
+			+ vec3(0.20, 0.10, 0.045) * halo;
 }
 """
 ## The air over a generated region: the horizon colour by day, at dusk and at night, and the haze
@@ -80,12 +88,12 @@ const REGION_DAY_AIR: Color = Color("9cadbb")
 const REGION_EVENING_AIR: Color = Color("a9a5ad")
 const REGION_SKY_DAY: Color = Color("4e6f98")
 const REGION_SKY_EVENING: Color = Color("435b85")
-const REGION_SKY_NIGHT: Color = Color("04070e")
+const REGION_SKY_NIGHT: Color = Color("26374d")
 const REGION_EXPOSURE: float = 1.12
 ## A generated district's shadows reach this many camera distances, and at least this far (units).
 const REGION_SHADOW_REACH: Vector2 = Vector2(1.6, 14.0)
 const REGION_DUSK_AIR: Color = Color("8a6b5b")
-const REGION_NIGHT_AIR: Color = Color("070b13")
+const REGION_NIGHT_AIR: Color = Color("334760")
 ## A generated district's haze (1.12), the approved district's aerial perspective (0.00075 a metre,
 ## exponential from the camera): it begins REGION_HAZE.x camera distances out, so the town in view
 ## stays clear at any zoom, and thickens over the next REGION_HAZE.y units (2.5 km) along a
@@ -128,13 +136,13 @@ var timelapse: Dictionary = {}
 var environment: Environment
 var fill_light: DirectionalLight3D
 ## A generated region's sky (`_region_air`).
-var region_sky: ProceduralSkyMaterial
+var region_sky: ShaderMaterial
 var star_field: MultiMeshInstance3D
 ## Deep space behind the globe (1.10.1): a dome far beyond the stars with the galaxy's band, dust
 ## lanes and faint nebulae, and the planet's own star, a large glare in the sun's real direction.
 ## The planet hides the star when it stands in front, so it shows as the globe is turned towards it.
 var space_dome: MeshInstance3D
-var star_glare: MeshInstance3D
+var star_glare: Node3D
 ## A site the camera keeps in view while the spin eases out after a click.
 var focus_site: int = -1
 ## 0 by full day, 1 by full night, at the selected site: lamps and windows read this.
@@ -347,7 +355,9 @@ func show_region(id: int) -> void:
 	var old_cached: bool = false
 	for entry in region_cache.values():
 		if entry.surface == surface:
+			entry.live = _capture_district()
 			old_cached = true
+			break
 	if not old_cached:
 		_clear_node(surface)
 	if region_cache.has(id) and str(region_cache[id].get("terraces", "")) != terrace_signature(id):
@@ -378,6 +388,8 @@ func show_region(id: int) -> void:
 		height_field = entry.heights
 		forest_field = entry.forests
 		climate_field = entry.get("climate", PackedVector2Array())
+		if entry.has("live"):
+			_restore_district(entry.live)
 	else:
 		surface = Node3D.new()
 		surface.name = "RegionalSurface_" + str(id)
@@ -475,8 +487,11 @@ func pan(dx: float, dy: float) -> void:
 	right.y = 0
 	up.y = 0
 	camera_pivot += (-right.normalized() * dx + up.normalized() * dy) * local_distance * .0012
-	camera_pivot.x = clampf(camera_pivot.x, -36.0, 36.0)
-	camera_pivot.z = clampf(camera_pivot.z, -26.0, 26.0)
+	var reach := Vector2(36.0, 26.0)
+	if Geo.is_generated(str(world.version)):
+		reach = reach.max(Vector2(half_width, half_depth) * 0.92)
+	camera_pivot.x = clampf(camera_pivot.x, -reach.x, reach.x)
+	camera_pivot.z = clampf(camera_pivot.z, -reach.y, reach.y)
 	# Close to the ground the target follows it, so the camera never sinks into a hill.
 	if local_distance < 12.0:
 		camera_pivot.y = _ground(camera_pivot.x, camera_pivot.z)
@@ -671,6 +686,7 @@ func _animate_region(delta: float) -> void:
 		_fly(delta * sky.rate)
 	lower_company_ship(sky.day_fraction)
 	var night: float = region_night if day_night_enabled else 0.0
+	DistrictArt.set_night(night)
 	if mats.has("glass_on"):
 		mats["glass_on"].emission_energy_multiplier = night * 0.85
 	if mats.has("lamps"):
@@ -734,47 +750,54 @@ func _terraforming_stages() -> int:
 	return 0
 
 
-func _apply_sky() -> void:
-	var sun: Vector3 = sky.sun_local()
-	if not day_night_enabled:
-		sun = _shoulder_sun()
+func _map_sun_local() -> Vector3:
 	if not timelapse.is_empty():
-		# Night over the capital for the whole time-lapse.
-		sun = -Geo.unit_point(float(timelapse.capital.lat), float(timelapse.capital.lon))
+		return -Geo.unit_point(float(timelapse.capital.lat), float(timelapse.capital.lon))
+	return sky.sun_local() if day_night_enabled else _shoulder_sun()
+
+
+func _apply_sky() -> void:
+	if mode == "region":
+		# The active material may belong to a cached region. Its weather follows its own sky.
+		var terrain: ShaderMaterial = ground_material if Geo.is_generated(str(world.version)) else terrain_shader
+		if terrain != null:
+			terrain.set_shader_parameter("weather_time", sky.weather_time)
+			terrain.set_shader_parameter("cloud_shadow", 0.35 if weather_enabled else 0.0)
+		return
+	var sun: Vector3 = _map_sun_local()
 	var night_value: float = 1.0 if day_night_enabled or not timelapse.is_empty() else 0.0
-	var storms: Array[Vector4] = sky.storm_vectors()
-	var radii: PackedFloat32Array = sky.storm_radii()
 	var season: float = sky.season() if day_night_enabled else 0.0
-	if globe_shader != null and planet.visible:
+	var visible_weather: ShaderMaterial
+	if mode == "planet":
+		if planet == null or globe_shader == null:
+			return
 		globe_shader.set_shader_parameter("sun_local", sun)
 		globe_shader.set_shader_parameter("camera_local", planet.to_local(camera.global_position))
 		globe_shader.set_shader_parameter("season", season)
 		globe_shader.set_shader_parameter("day_night", night_value)
-	if cloud_shell != null and is_instance_valid(cloud_shell):
-		cloud_shell.visible = weather_enabled and timelapse.is_empty()
-	if flat_shader != null:
-		flat_shader.set_shader_parameter("cloud_opacity", 0.22 if weather_enabled else 0.0)
-	for material: ShaderMaterial in [cloud_shader, flat_shader]:
-		if material == null:
-			continue
-		material.set_shader_parameter("sun_local", sun)
-		material.set_shader_parameter("weather_time", sky.weather_time)
-		material.set_shader_parameter("storms", storms)
-		material.set_shader_parameter("storm_radius", radii)
-		material.set_shader_parameter("day_night", night_value)
-	if flat_shader != null:
-		flat_shader.set_shader_parameter("season", season)
-	if atmosphere_shader != null:
 		atmosphere_shader.set_shader_parameter("sun_local", sun)
 		atmosphere_shader.set_shader_parameter("day_night", night_value)
-	for key: String in ["terrain_ground_true", "terrain_ground_false", "district_ground"]:
-		if mats.has(key):
-			mats[key].set_shader_parameter("weather_time", sky.weather_time)
-			mats[key].set_shader_parameter("cloud_shadow", 0.35 if weather_enabled else 0.0)
-	for kind: String in ["globe_footprint_town", "globe_footprint_farm"]:
-		if mats.has(kind):
-			mats[kind].set_shader_parameter("sun_world", sky.sun_world())
-			mats[kind].set_shader_parameter("day_night", night_value)
+		cloud_shell.visible = weather_enabled and timelapse.is_empty()
+		if cloud_shell.visible:
+			visible_weather = cloud_shader
+	elif flat_shader != null:
+		flat_shader.set_shader_parameter("sun_local", sun)
+		flat_shader.set_shader_parameter("season", season)
+		flat_shader.set_shader_parameter("day_night", night_value)
+		flat_shader.set_shader_parameter("cloud_opacity", 0.22 if weather_enabled else 0.0)
+		if weather_enabled:
+			visible_weather = flat_shader
+	if visible_weather != null:
+		visible_weather.set_shader_parameter("sun_local", sun)
+		visible_weather.set_shader_parameter("day_night", night_value)
+		visible_weather.set_shader_parameter("weather_time", sky.weather_time)
+		visible_weather.set_shader_parameter("storms", sky.storm_vectors())
+		visible_weather.set_shader_parameter("storm_radius", sky.storm_radii())
+	if mode == "planet":
+		for kind: String in ["globe_footprint_town", "globe_footprint_farm"]:
+			if mats.has(kind):
+				mats[kind].set_shader_parameter("sun_world", planet.global_basis * sun)
+				mats[kind].set_shader_parameter("day_night", night_value)
 
 
 ## Without day and night the globe is lit as in 1.8: from over the viewer's shoulder.
@@ -787,7 +810,6 @@ func _shoulder_sun() -> Vector3:
 
 
 func _update_camera(weight: float) -> void:
-	_place_space()
 	if mode == "flat":
 		var ui_scale: float = get_window().content_scale_factor
 		if not flat_user_zoomed:
@@ -803,6 +825,7 @@ func _update_camera(weight: float) -> void:
 		camera.position = Vector3(flat_center.x, flat_center.y, 16)
 		camera.look_at(Vector3(flat_center.x, flat_center.y, 0), Vector3.UP)
 		camera.h_offset = flat_size * 87.5 * ui_scale / 900.0
+		_aim_sun()
 		return
 	var yaw: float = planet_yaw if mode == "planet" else local_yaw
 	var pitch: float = planet_pitch if mode == "planet" else local_pitch
@@ -853,9 +876,7 @@ func _aim_sun() -> void:
 	if mode != "planet":
 		sun_light.rotation_degrees = SUN_ROTATION
 		return
-	var toward_sun: Vector3 = sky.sun_world()
-	if not day_night_enabled and planet != null:
-		toward_sun = planet.global_transform.basis * _shoulder_sun()
+	var toward_sun: Vector3 = planet.global_basis * _map_sun_local() if planet != null else sky.sun_world()
 	sun_light.look_at_from_position(toward_sun * 10.0, Vector3.ZERO, _up_hint(toward_sun))
 
 
@@ -886,7 +907,7 @@ func _aim_region_sun() -> void:
 	var north: Vector3 = up.cross(east)
 	var sun: Vector3 = sky.sun_world()
 	var height: float = sun.dot(up)
-	var local := Vector3(sun.dot(east), maxf(height, 0.06), -sun.dot(north)).normalized()
+	var local := Vector3(sun.dot(east), height, -sun.dot(north)).normalized()
 	var daylight: float = smoothstep(-0.1, 0.14, height)
 	region_night = 1.0 - daylight
 	sun_light.look_at_from_position(local * 10.0, Vector3.ZERO, _up_hint(local))
@@ -897,7 +918,7 @@ func _aim_region_sun() -> void:
 		environment.ambient_light_energy = lerpf(.62, .38, daylight)
 		environment.background_color = NIGHT_SKY.lerp(DAY_SKY, daylight)
 	if fill_light != null:
-		fill_light.light_energy = lerpf(.85, .18, daylight)
+		fill_light.light_energy = lerpf(.34, .18, daylight)
 	var dusk: float = smoothstep(-0.12, 0.04, height) * (1.0 - smoothstep(0.04, 0.3, height))
 	if not world.is_empty() and Geo.is_generated(str(world.version)):
 		# The approved district's light (1.12, region/preview.gd): a warm low sun over a bright
@@ -908,15 +929,16 @@ func _aim_region_sun() -> void:
 		sun_light.light_energy *= lerpf(1.0, 0.86, low * smoothstep(0.04, 0.2, height))
 		if environment != null:
 			environment.ambient_light_color = NIGHT_AMBIENT.lerp(REGION_DAY_AMBIENT, daylight)
-			environment.ambient_light_energy = lerpf(.62, REGION_AMBIENT_ENERGY, daylight)
+			environment.ambient_light_energy = lerpf(.74, REGION_AMBIENT_ENERGY, daylight)
 	var evening: float = smoothstep(0.0, 0.1, height) * (1.0 - smoothstep(0.18, 0.5, height))
-	_region_air(daylight, dusk * 0.55, evening)
+	_region_air(daylight, dusk, evening, local)
 
 
 ## A generated region stands under its own sky: the horizon takes the time of day and the far
 ## landscape fades into it, so no edge of the ground shows. The globe, the flat map and older
 ## worlds keep the dark of space and the stars.
-func _region_air(daylight: float, dusk: float, evening: float = 0.0) -> void:
+func _region_air(daylight: float, dusk: float, evening: float = 0.0,
+		sun_direction: Vector3 = Vector3(0.55, 0.62, 0.56)) -> void:
 	var landscape: bool = (
 		mode == "region" and not world.is_empty() and Geo.is_generated(str(world.version))
 	)
@@ -935,24 +957,26 @@ func _region_air(daylight: float, dusk: float, evening: float = 0.0) -> void:
 		REGION_NIGHT_AIR
 		. lerp(REGION_DAY_AIR, daylight)
 		. lerp(REGION_EVENING_AIR, evening)
-		. lerp(REGION_DUSK_AIR, dusk)
+		. lerp(REGION_DUSK_AIR, dusk * 0.60)
 	)
 	environment.background_color = air
 	# The approved district's evening (region/preview.gd): a graded sky whose horizon is the haze
 	# the far ground fades into, under ACES with its exposure and white point.
 	if region_sky == null:
-		region_sky = ProceduralSkyMaterial.new()
-		region_sky.sky_curve = 0.12
-		region_sky.sun_angle_max = 2.0
-		region_sky.use_debanding = true
+		region_sky = ShaderMaterial.new()
+		region_sky.shader = preload("res://world/district_sky.gdshader")
+		region_sky.set_shader_parameter("weather_noise", Shaders.noise_texture())
 		environment.sky = Sky.new()
+		environment.sky.radiance_size = Sky.RADIANCE_SIZE_32
 		environment.sky.sky_material = region_sky
-	region_sky.sky_top_color = (REGION_SKY_NIGHT.lerp(REGION_SKY_DAY, daylight).lerp(
-		REGION_SKY_EVENING, evening
-	))
-	region_sky.sky_horizon_color = air
-	region_sky.ground_horizon_color = air
-	region_sky.ground_bottom_color = air.darkened(0.35)
+	var zenith := REGION_SKY_NIGHT.lerp(REGION_SKY_DAY, daylight).lerp(REGION_SKY_EVENING, evening)
+	region_sky.set_shader_parameter("zenith_color", zenith)
+	region_sky.set_shader_parameter("horizon_color", air)
+	region_sky.set_shader_parameter("sun_direction", sun_direction)
+	region_sky.set_shader_parameter("daylight", daylight)
+	region_sky.set_shader_parameter("dusk", dusk)
+	region_sky.set_shader_parameter("cloud_amount", _cloud_coverage() if weather_enabled else 0.0)
+	region_sky.set_shader_parameter("weather_time", sky.weather_time)
 	environment.background_mode = Environment.BG_SKY
 	environment.fog_sky_affect = 0.0
 	environment.tonemap_mode = Environment.TONE_MAPPER_ACES
@@ -1093,55 +1117,40 @@ func _build_space() -> void:
 	space_dome.material_override = sky_material
 	space_dome.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(space_dome)
-	var quad := QuadMesh.new()
-	quad.size = Vector2.ONE * STAR_SIZE
-	# The star's glare: a white core in a warm halo, always facing the camera, added to the sky.
-	var glow := Gradient.new()
-	glow.offsets = PackedFloat32Array([0.0, 0.05, 0.14, 0.34, 0.62, 1.0])
-	glow.colors = PackedColorArray(
-		[
-			Color(1.0, 1.0, 1.0, 1.0),
-			Color(1.0, 0.98, 0.9, 1.0),
-			Color(1.0, 0.9, 0.68, 0.75),
-			Color(1.0, 0.78, 0.48, 0.3),
-			Color(1.0, 0.66, 0.36, 0.08),
-			Color(1.0, 0.6, 0.3, 0.0)
-		]
-	)
-	var texture := GradientTexture2D.new()
-	texture.gradient = glow
-	texture.fill = GradientTexture2D.FILL_RADIAL
-	texture.fill_from = Vector2(0.5, 0.5)
-	texture.fill_to = Vector2(1.0, 0.5)
-	texture.width = 256
-	texture.height = 256
-	var glare_material := StandardMaterial3D.new()
-	glare_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	glare_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	glare_material.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-	glare_material.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
-	glare_material.albedo_texture = texture
-	glare_material.albedo_color = Color(1.6, 1.5, 1.35, 1.0)
-	glare_material.disable_fog = true
-	star_glare = MeshInstance3D.new()
+	# Anchor used by camera framing and projected-light probes.
+	star_glare = Node3D.new()
 	star_glare.name = "StarGlare"
-	star_glare.mesh = quad
-	star_glare.material_override = glare_material
-	star_glare.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(star_glare)
 	_place_space()
 
 
-## Space shows on the globe only; the star stands in the real sun's direction (also when day and
-## night are off and the globe is lit over the viewer's shoulder).
+## The overview compresses the star's distance on screen while keeping its bearing from the
+## daylit hemisphere. At conjunction it moves behind the planet and the depth buffer hides it.
 func _place_space() -> void:
 	var on_globe: bool = mode == "planet"
 	if space_dome != null and is_instance_valid(space_dome):
 		space_dome.visible = on_globe
 	if star_glare != null and is_instance_valid(star_glare):
 		star_glare.visible = on_globe
-		if on_globe:
-			star_glare.position = sky.sun_world().normalized() * STAR_DISTANCE
+		if on_globe and planet != null and camera != null:
+			var sun: Vector3 = planet.global_basis * _map_sun_local()
+			var eye: Vector3 = camera.get_camera_transform().origin
+			var sight: Vector3 = eye.normalized()
+			var tangent: Vector3 = sun - sight * sun.dot(sight)
+			var middle: Vector2 = camera.unproject_position(Vector3.ZERO)
+			var edge: Vector2 = camera.unproject_position(tangent.normalized() * GLOBE_RADIUS)
+			var offset: Vector2 = (edge - middle) * 1.48 * smoothstep(0.015, 0.23, tangent.length())
+			# Scale the offset along its ray on narrow windows and at close orbital zoom.
+			var bounds: Vector2 = get_viewport().get_visible_rect().size
+			var margin: float = bounds.y * 0.075
+			var room := Vector2(bounds.x - margin - middle.x if offset.x > 0.0 else middle.x - margin,
+					bounds.y - margin - middle.y if offset.y > 0.0 else middle.y - margin)
+			var scale_to_fit: float = minf(room.x / maxf(absf(offset.x), 0.001),
+					room.y / maxf(absf(offset.y), 0.001))
+			var target: Vector2 = middle + offset * clampf(scale_to_fit, 0.0, 1.0)
+			var ray: Vector3 = camera.project_ray_normal(target)
+			star_glare.global_position = eye + ray * STAR_DISTANCE
+			(space_dome.material_override as ShaderMaterial).set_shader_parameter("star_direction", ray)
 
 
 func _exit_tree() -> void:

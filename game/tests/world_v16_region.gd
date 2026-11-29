@@ -88,17 +88,15 @@ func run():
 			if label.text.begins_with("停运"):
 				stopped = true
 		check(stopped == (day <= 5), "regional road label cutoff " + str(day))
-		var sphere_color: Color = (
-			map.transport_root.get_child(0).mesh.surface_get_material(0).albedo_color
-		)
-		var flat_color: Color = (
-			map.flat_transport_root.get_child(0).mesh.surface_get_material(0).albedo_color
-		)
-		check((sphere_color == Color("d77963")) == (day <= 5), "sphere road cutoff " + str(day))
-		check((flat_color == Color("d77963")) == (day <= 5), "flat road cutoff " + str(day))
+		for overlay in [map.transport_root, map.flat_transport_root]:
+			var route_material: ShaderMaterial = overlay.get_child(0).mesh.surface_get_material(0)
+			var tint: Color = route_material.get_shader_parameter("tint")
+			check((tint == Color("b47561")) == (day <= 5), "road blocked tint " + str(day))
+			check(route_material.get_shader_parameter("grounded"), "land overlay uses its coast mask")
 	await enter(map, 1, "region_1_cold")
 	await enter(map, 0, "region_0_return_after_other")
 	check(map.surface.get_child(0) == terrain, "other region does not replace cached terrain")
+	check(map.buildings_root.is_ancestor_of(map.traffic), "cached traffic belongs to the visible town")
 	map.show_region(2)
 	check(map.region_busy, "cold region reports busy immediately")
 	map.show_flat()

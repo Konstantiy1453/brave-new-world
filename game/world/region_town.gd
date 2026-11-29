@@ -2,8 +2,7 @@ extends "res://world/region_view.gd"
 ## A generated world's town in metres (1.12): the approved district's revision 06 and 07 on the
 ## live settlement (district_plan.gd, district_art.gd, district_streets.gd). The buildings, their
 ## plots, kinds and states come from the save; the town grid is bent into curving streets, every
-## building is drawn at its metric size, the reviewed kinds from their high-detail models near the
-## camera, and the paving at metric widths. Older worlds keep region_view.gd's town.
+## building is drawn at its metric size, the district models at every camera distance, and the paving at metric widths. Older worlds keep region_view.gd's town.
 
 ## The ground round the town reads as the approved close ground this far past its buildings, in
 ## units (district_ground.gd).
@@ -27,8 +26,41 @@ var town_fringe: Dictionary = {}
 var nature_counts: Dictionary = {}
 
 
+## Terrain and its buildings are cached together. Restore the live handles as well, so the
+## visible town owns the moving traffic, toggled plot marks and night lights after a revisit.
+func _capture_district() -> Dictionary:
+	return {
+		"traffic": traffic, "ship": ship, "ship_clock": ship_clock,
+		"ship_route": ship_route.duplicate(), "flights": shuttle_flights.duplicate(),
+		"company_ship": company_ship.duplicate(), "lamps": lamp_lights.duplicate(),
+		"marks": plot_marks_node, "aids": plot_aids.duplicate(),
+		"streets": town_streets, "gates": region_gates.duplicate(),
+		"lots": town_lots.duplicate(), "spots": town_spots.duplicate(),
+		"nature": nature_counts, "fringe": town_fringe
+	}
+
+
+func _restore_district(live: Dictionary) -> void:
+	traffic = live.traffic
+	ship = live.ship
+	ship_clock = live.ship_clock
+	ship_route = live.ship_route
+	shuttle_flights = live.flights
+	company_ship = live.company_ship
+	lamp_lights = live.lamps
+	plot_marks_node = live.marks
+	plot_aids = live.aids
+	town_streets = live.streets
+	region_gates = live.gates
+	town_lots = live.lots
+	town_spots = live.spots
+	nature_counts = live.nature
+	town_fringe = live.fringe
+	set_plot_marks(plot_marks_on)
+
+
 ## A generated world's town in metres (1.12): every building on its plot's lot (district_plan.gd)
-## at its metric size, the reviewed kinds in their high-detail models near the camera, the plot
+## at its metric size, the district models with screen-space mesh detail, the plot
 ## grid's main street, lanes and spurs paved at their metric widths and bent with the town, and
 ## no hexagonal pads: a building stands on its graded footprint with its status beacon.
 func _build_town(settlement: Dictionary, offset: float) -> void:
@@ -36,7 +68,7 @@ func _build_town(settlement: Dictionary, offset: float) -> void:
 	road_tool = SurfaceTool.new()
 	road_tool.begin(Mesh.PRIMITIVE_TRIANGLES)
 	road_sections = 0
-	town_streets = DistrictStreets.new(_paving_height)
+	town_streets = DistrictStreets.new(_paving_height, _road_is_dry if field_has_sea else Callable())
 	town_roads.clear()
 	region_gates.clear()
 	smoke_emitters.clear()
@@ -56,7 +88,7 @@ func _build_town(settlement: Dictionary, offset: float) -> void:
 		_build_base_housing(offset, int(settlement.base_housing), camp > 0.0)
 		var pods: Vector2 = _pods_position(offset)
 		town_spots.append(pods)
-		var reach: Dictionary = _access(pods)
+		var reach: Dictionary = _access(pods, DistrictLayout.PARCEL_PITCH * .5)
 		stops.append(
 			{
 				"end": reach.front,
@@ -105,9 +137,13 @@ func _build_town(settlement: Dictionary, offset: float) -> void:
 			if not complete:
 				_construction_frame(model)
 		else:
-			_dress_building(model, b, art, active, complete, yaw, lit, maxf(size.x, size.y))
-			if complete and DistrictArt.has_model(str(b.kind)) and not _plot_depleted(b):
-				_near_detail(model, str(b.kind), yaw, lit and active)
+			var district_model: Node3D
+			if complete and not (art.has("ore") and _plot_depleted(b)):
+				district_model = DistrictArt.building(str(b.kind), lit and active, yaw)
+			if district_model != null:
+				model.add_child(district_model)
+			else:
+				_dress_building(model, b, art, active, complete, yaw, lit, maxf(size.x, size.y))
 		var reach_lane: float = float(lot.lane)
 		var slot: Vector2 = lot.slot
 		var lane_kind: String = DistrictPlan.lane_kind(role)
@@ -131,7 +167,9 @@ func _build_town(settlement: Dictionary, offset: float) -> void:
 		)
 		reaches.append({"x": slot.x, "lane": reach_lane, "kind": lane_kind, "stop": stops[-1]})
 		if active and lit:
-			pools.append([model.position, 2.6])
+			var doorway: Vector2 = lot.front
+			var outside: Vector2 = doorway + (doorway - at).normalized() * (2.8 * DistrictPlan.UNIT)
+			pools.append([Vector3(outside.x, _mesh_ground(outside.x, outside.y), outside.y), 0.72])
 			if role in SMOKE_ROLES or str(b.kind) in SMOKE_KINDS:
 				_add_smoke(model)
 	town_roads.append(
@@ -145,26 +183,10 @@ func _build_town(settlement: Dictionary, offset: float) -> void:
 	_lay_lanes(
 		reaches, offset, Vector2(offset, street_ends.x - 1.5), Vector2(offset, street_ends.y + 1.5)
 	)
-	for z: float in [-10.0, -5.0, 0.0, 5.0, 10.0]:
-		var spot: Vector2 = DistrictPlan.warp(
-			Vector2(offset + 9.0 * DistrictPlan.UNIT, z), district_key()
-		)
-		var p := Vector3(spot.x, _ground(spot.x, spot.y), spot.y)
-		pools.append([p, 1.3])
-		var lamp: MeshInstance3D = ModelArt.instance("street_lamp", _lamp_slot_material)
-		if lamp != null:
-			lamp.position = p
-			lamp.rotation.y = PI * 0.5
-			lamp.scale = (
-				Vector3.ONE
-				* DistrictPlan.UNIT
-				* 8.0
-				/ maxf(ModelArt.model_size("street_lamp").y, 0.01)
-			)
-			buildings_root.add_child(lamp)
 	_build_outbound_route(offset)
 	_draw_free_plots(settlement)
 	_finish_town_streets()
+	_place_street_lamps(pools)
 	_build_district_nature()
 	_finish_roads()
 	_build_bridges()
@@ -172,6 +194,61 @@ func _build_town(settlement: Dictionary, offset: float) -> void:
 	_build_company_ship(settlement, offset)
 	_build_light_pools(pools)
 	_build_traffic(stops, offset, int(settlement.get("region", 0)))
+
+
+## Lamps stand on the verge of the finished paving. All poles share a mesh and one instance batch.
+func _place_street_lamps(pools: Array) -> void:
+	var mesh: ArrayMesh = baked_models.get("district_lamps")
+	if mesh == null:
+		var source: ArrayMesh = ModelArt.mesh("street_lamp")
+		if source == null:
+			return
+		mesh = source.duplicate()
+		for i: int in range(mesh.get_surface_count()):
+			mesh.surface_set_material(i, _lamp_slot_material(mesh.surface_get_name(i)))
+		baked_models["district_lamps"] = mesh
+	var placed: Array = []
+	var scale_factor: float = 8.0 * DistrictPlan.UNIT / mesh.get_aabb().size.y
+	var spacing: float = 54.0 * DistrictPlan.UNIT
+	var poles := PackedVector2Array()
+	for edge: Array in town_streets.edges:
+		if int(edge[2]) != 0:
+			continue
+		var path: PackedVector2Array = edge[0]
+		var walked: float = 0.0
+		var next: float = 0.5 * spacing
+		var side: float = 1.0
+		for i: int in range(1, path.size()):
+			var delta: Vector2 = path[i] - path[i - 1]
+			var length: float = delta.length()
+			if length < 0.001:
+				continue
+			var along: Vector2 = delta / length
+			while next <= walked + length:
+				var centre: Vector2 = path[i - 1] + along * (next - walked)
+				var shoulder := Vector2(-along.y, along.x) * side
+				var spot: Vector2 = centre + shoulder * (float(edge[1]) + 1.1 * DistrictPlan.UNIT)
+				side *= -1.0
+				next += spacing
+				var level: float = _mesh_ground(spot.x, spot.y)
+				if (field_has_sea and level <= sea_level() + 0.08) or level <= _water_height_at(spot.x, spot.y):
+					continue
+				var too_close: bool = false
+				for previous: Vector2 in poles:
+					if spot.distance_squared_to(previous) < spacing * spacing * 0.32:
+						too_close = true
+						break
+				if too_close:
+					continue
+				poles.append(spot)
+				var turning := Basis(Vector3.UP, atan2(-shoulder.x, -shoulder.y))
+				placed.append([Transform3D(turning.scaled(Vector3.ONE * scale_factor), Vector3(spot.x, level, spot.y)), Color.WHITE])
+				pools.append([Vector3(centre.x, _mesh_ground(centre.x, centre.y), centre.y), 0.86])
+			walked += length
+	if not placed.is_empty():
+		var row := _instanced(mesh, null, placed)
+		row.name = "StreetLamps"
+		buildings_root.add_child(row)
 
 
 ## The town's lanes from the player's own buildings (1.12): a lane runs out from the main street
@@ -253,7 +330,7 @@ static func _way_in(via: Vector2, network: Array) -> Dictionary:
 			if absf(a.y - via.y) < 0.001:
 				options.append([via, Vector2(clampf(via.x, low.x, high.x), via.y)])
 			for side: float in [-1.0, 1.0]:
-				var gap: float = via.x + side * DistrictPlan.SLOT_SPACING * 0.5
+				var gap: float = via.x + side * DistrictLayout.PARCEL_PITCH * 0.5
 				if gap >= low.x - 0.001 and gap <= high.x + 0.001:
 					options.append([via, Vector2(gap, via.y), Vector2(gap, a.y)])
 		for option: Array in options:
@@ -289,9 +366,20 @@ func _route_stop(stop: Variant, network: Array, segment: int) -> void:
 
 ## The town's streets, bent and paved (district_streets.gd).
 func _finish_town_streets() -> void:
-	var key: int = district_key()
 	for entry: Array in town_roads:
-		town_streets.street(DistrictPlan.bent_path(entry[0], 0.5, key), str(entry[1]))
+		var path := PackedVector2Array()
+		var plain: PackedVector2Array = entry[0]
+		for i: int in range(plain.size() - 1):
+			var a: Vector2 = plain[i]
+			var b: Vector2 = plain[i + 1]
+			var pieces: int = maxi(1, ceili(a.distance_to(b) / .5))
+			for k: int in range(pieces):
+				var next: Vector2 = _road_point(a.lerp(b, float(k) / pieces))
+				if path.is_empty() or next.distance_squared_to(path[-1]) > .000001:
+					path.append(next)
+		if not plain.is_empty():
+			path.append(_road_point(plain[-1]))
+		town_streets.street(path, str(entry[1]))
 	var paving := Node3D.new()
 	paving.name = "TownPaving"
 	buildings_root.add_child(paving)
@@ -324,23 +412,6 @@ func _dress_ground() -> void:
 	DistrictGround.set_town(
 		ground_material, centre, reach.max(Vector2.ONE * TOWN_GROUND_MIN_REACH), level
 	)
-
-
-## A reviewed kind's high-detail model over the game's own, the one shown near the camera and the
-## other beyond it.
-func _near_detail(model: MeshInstance3D, kind: String, yaw: float, lit: bool) -> void:
-	var near: Node3D = DistrictArt.building(kind, lit)
-	if near == null:
-		return
-	var reach: float = NEAR_DETAIL_M * DistrictPlan.UNIT
-	for child: Node in model.get_children():
-		if child is GeometryInstance3D:
-			(child as GeometryInstance3D).visibility_range_begin = reach
-	near.rotation.y = yaw
-	near.position.y = 0.0
-	model.add_child(near)
-	for part: Node in near.find_children("*", "GeometryInstance3D", true, false):
-		(part as GeometryInstance3D).visibility_range_end = reach
 
 
 ## The status beacon at a footprint's corner, and a pit's retaining wall round its footprint: no
@@ -404,8 +475,7 @@ func _dress_traffic(dressed: Traffic) -> void:
 		return
 	# A generated town (1.12): the reviewed vehicles at their metric size, on the bent streets,
 	# keeping to the right of a lane's centre.
-	var key: int = district_key()
-	dressed.warp = func(at: Vector2) -> Vector2: return DistrictPlan.warp(at, key)
+	dressed.warp = _road_point
 	dressed.vehicle_factory = func(kind: String) -> Node3D: return DistrictArt.vehicle(kind)
 	dressed.surface_height = _paving_height
 	dressed.keep_right = 1.6 * DistrictPlan.UNIT
@@ -418,11 +488,10 @@ func _town_road(a: Vector3, b: Vector3) -> void:
 	var from := Vector2(a.x, a.z)
 	var to := Vector2(b.x, b.z)
 	town_roads.append([PackedVector2Array([from, to]), "lane"])
-	var key: int = district_key()
 	var pieces: int = maxi(1, ceili(from.distance_to(to) / 1.6))
 	for index: int in range(pieces):
-		var p0: Vector2 = DistrictPlan.warp(from.lerp(to, float(index) / pieces), key)
-		var p1: Vector2 = DistrictPlan.warp(from.lerp(to, float(index + 1) / pieces), key)
+		var p0: Vector2 = _road_point(from.lerp(to, float(index) / pieces))
+		var p1: Vector2 = _road_point(from.lerp(to, float(index + 1) / pieces))
 		_note_bridge(Vector3(p0.x, 0, p0.y), Vector3(p1.x, 0, p1.y))
 
 

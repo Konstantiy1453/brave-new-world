@@ -42,23 +42,35 @@ const REVIEWED_M: Dictionary = {
 	"apartment": Vector2(53.9811066, 43.1898920),
 	"civic_center": Vector2(60.6060561, 44.4344389),
 }
-## Storey heights of the fourteen approved meshes, measured in the same 06 scene.
+## Roof heights in metres. Occupied residential and civic buildings rise above the utility yards.
 const REVIEWED_HEIGHT_M: Dictionary = {
-	"commerce": 10.271,
+	"commerce": 13.6,
 	"depot": 18.488,
 	"smelter": 24.450,
 	"processor": 18.430,
 	"power": 17.098,
-	"lab": 14.548,
+	"lab": 18.2,
 	"farm": 10.245,
 	"water": 10.869,
-	"habitat": 12.346,
-	"school": 12.580,
-	"crew_quarters": 9.726,
-	"clinic": 8.161,
-	"apartment": 53.008,
-	"civic_center": 15.836,
+	"habitat": 16.0,
+	"school": 15.8,
+	"crew_quarters": 12.7,
+	"clinic": 10.8,
+	"apartment": 63.5,
+	"civic_center": 20.1,
 }
+## Additional Max models in metric coordinates (facade width, roof height, depth).
+const CITY_SIZE_M: Dictionary = {
+	"arcology": Vector3(76.09, 82, 67.045),
+	"hospital": Vector3(69.59, 31, 43.045),
+	"institute": Vector3(38.09, 31, 33.545),
+	"data_center": Vector3(67, 20, 48.27),
+	"exchange": Vector3(63.09, 57, 51.545),
+	"machine_works": Vector3(38.145, 22, 35.045),
+	"vertical_farm": Vector3(58.09, 40, 43.045),
+	"culture_center": Vector3(74.09, 24, 56.50),
+}
+
 ## Kinds that work goods: their lane is a works road and their spur a yard.
 const WORKS_ROLES: Array[String] = [
 	"factory", "depot", "port", "mine", "harvest", "power", "water", "scrubber", "foodworks"
@@ -72,20 +84,30 @@ const TURN: float = 0.09
 ## The least space kept between a footprint and its plot's edge, in units.
 const PLOT_MARGIN: float = 0.3
 
+static func has_district_model(kind: String) -> bool:
+	return REVIEWED_M.has(kind) or CITY_SIZE_M.has(kind)
+
+
+static func height_m(kind: String) -> float:
+	if CITY_SIZE_M.has(kind):
+		return Vector3(CITY_SIZE_M[kind]).y
+	return float(REVIEWED_HEIGHT_M[kind])
+
+
 ## How a plot is reached on the grid (region_view.gd `_access`): by the lane between its row and
 ## the next toward the middle of town, which it faces (the models' front is +z).
 const LANE_OFFSET: float = 3.0
 
 
-static func access(slot: Vector2) -> Dictionary:
+static func access(slot: Vector2, half_pitch: float = LANE_OFFSET) -> Dictionary:
 	var side: float = -1.0 if slot.y > 0.0 else 1.0
-	return {"lane": slot.y + side * LANE_OFFSET, "yaw": 0.0 if side > 0.0 else PI}
+	return {"lane": slot.y + side * half_pitch, "yaw": 0.0 if side > 0.0 else PI}
 
 
 ## The reviewed high-detail model for a kind, or "" when the kind has none (it keeps its own model,
 ## drawn at its metric size).
 static func reviewed_kind(kind: String) -> String:
-	if REVIEWED_M.has(kind):
+	if has_district_model(kind):
 		return kind
 	return ""
 
@@ -94,7 +116,10 @@ static func reviewed_kind(kind: String) -> String:
 ## registered metre scale; never wider than MAX_WIDTH_M.
 static func footprint_m(kind: String) -> Vector2:
 	var size := Vector2.ZERO
-	if REVIEWED_M.has(kind):
+	if CITY_SIZE_M.has(kind):
+		var metric: Vector3 = CITY_SIZE_M[kind]
+		size = Vector2(metric.x, metric.z)
+	elif REVIEWED_M.has(kind):
 		size = Vector2(REVIEWED_M[kind]) * DISTRICT_SCALE
 	else:
 		var entry: Dictionary = ModelArt.kind_entry(kind)

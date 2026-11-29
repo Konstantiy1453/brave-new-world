@@ -413,6 +413,7 @@ func _route_color(route: Dictionary) -> Color:
 
 func _draw_road_on_flat(route: Dictionary) -> void:
 	var segment: Array[Vector3] = []
+	var grounded: bool = str(route.get("variant", "")) not in ["sea", "shuttle"]
 	var color: Color = _route_color(route)
 	var sea: bool = str(route.get("variant", "")) == "sea"
 	for ll: Vector2 in _route_coordinates(route):
@@ -425,27 +426,28 @@ func _draw_road_on_flat(route: Dictionary) -> void:
 			var fraction: float = 0.0 if is_zero_approx(span) else (edge - previous.x) / span
 			var cut := previous.lerp(unwrapped, fraction)
 			segment.append(cut)
-			_draw_route_segment(flat_transport_root, segment, color, sea, true)
+			_draw_route_segment(flat_transport_root, segment, color, sea, true, grounded)
 			segment = [Vector3(-edge, cut.y, cut.z)]
 		segment.append(point)
-	_draw_route_segment(flat_transport_root, segment, color, sea, true)
+	_draw_route_segment(flat_transport_root, segment, color, sea, true, grounded)
 
 
-## Sea fragments use the same atlas as the planet surface, including the antimeridian.
-func _draw_route_segment(holder: Node3D, points: Array[Vector3], color: Color, sea: bool, flat_map: bool) -> void:
+## Surface routes follow the rendered coastline on both maps. Flight paths cross it freely.
+func _draw_route_segment(holder: Node3D, points: Array[Vector3], color: Color, sea: bool, flat_map: bool, grounded: bool) -> void:
 	if points.size() < 2:
 		return
-	var key := "route_%s_%s_%s" % [color.to_html(), sea, flat_map]
+	var key := "route_%s_%s_%s_%s" % [color.to_html(), sea, flat_map, grounded]
 	if not mats.has(key):
 		var material := ShaderMaterial.new()
 		material.shader = preload("res://world/transport_route.gdshader")
 		material.set_shader_parameter("tint", color)
 		material.set_shader_parameter("sea", sea)
+		material.set_shader_parameter("grounded", grounded)
 		material.set_shader_parameter("flat_map", flat_map)
 		material.set_shader_parameter("road_lamps", not sea and color == Color("aa8053"))
 		mats[key] = material
 	var material: ShaderMaterial = mats[key]
-	if sea:
+	if sea or grounded:
 		material.set_shader_parameter("atlas", geography_atlas)
 	var mesh := ImmediateMesh.new()
 	mesh.surface_begin(Mesh.PRIMITIVE_LINE_STRIP, material)

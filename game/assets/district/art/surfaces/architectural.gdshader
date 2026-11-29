@@ -5,6 +5,7 @@ uniform sampler2D patina : repeat_enable, filter_linear_mipmap_anisotropic;
 uniform vec4 coat : source_color = vec4(0.5,0.55,0.54,1.0);
 uniform vec4 glow : source_color = vec4(0.0,0.0,0.0,1.0);
 uniform float warmth=0.0;
+uniform float night_light=0.0;
 uniform float micro_roughness=0.52;
 uniform float metal_fraction=0.18;
 uniform float local_to_metres=9.0;
@@ -31,10 +32,11 @@ void fragment(){
 	vec3 w=pow(abs(normal_l),vec3(4.));
 	w/=max(w.x+w.y+w.z,0.001);
 	vec2 shift=vec2(variation*.73,COLOR.r*.38);
-	vec3 a=texture(patina,vec2(p.z,-p.y)*.28+shift).rgb;
-	vec3 b=texture(patina,vec2(p.x,p.z)*.25+shift).rgb;
-	vec3 c=texture(patina,vec2(p.x,-p.y)*.28+shift).rgb;
-	vec3 grain=a*w.x+b*w.y+c*w.z;
+	// Axis-aligned walls and roofs need a single projection. Bevels blend adjoining faces.
+	vec3 grain=vec3(0.);
+	if(w.x>.001) grain+=texture(patina,vec2(p.z,-p.y)*.28+shift).rgb*w.x;
+	if(w.y>.001) grain+=texture(patina,vec2(p.x,p.z)*.25+shift).rgb*w.y;
+	if(w.z>.001) grain+=texture(patina,vec2(p.x,-p.y)*.28+shift).rgb*w.z;
 	vec3 col=coat.rgb;
 	float rough=micro_roughness;
 	float wall=1.-abs(normal_l.y);
@@ -64,7 +66,7 @@ void fragment(){
 		col=mix(col*blind,vec3(.012,.018,.020),max(frame,mull)*.84);
 		float inset=(1.-frame)*(1.-mull);
 		float curtain=(.71+.29*smoothstep(.02,.32,vertical));
-		EMISSION=glow.rgb*warmth*inset*curtain;
+		EMISSION=glow.rgb*warmth*mix(.035,1.,night_light)*inset*curtain;
 		ROUGHNESS=mix(clamp(rough+age*.065,.14,.34),.63,frame);
 		METALLIC=metal_fraction;
 		SPECULAR=.52;

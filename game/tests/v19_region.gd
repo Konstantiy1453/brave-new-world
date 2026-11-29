@@ -10,6 +10,7 @@ extends SceneTree
 const Watchdog = preload("res://tests/support/watchdog.gd")
 const Sim = preload("res://simulation/sim.gd")
 const Map = preload("res://world/map_view.gd")
+const Streets = preload("res://world/district/district_streets.gd")
 const Traffic = preload("res://world/traffic.gd")
 const SEED: int = 260129
 const KINDS: Array[String] = [
@@ -58,6 +59,7 @@ func run() -> void:
 		await process_frame
 	check(map.Geo.is_generated(str(sim.geo.version)), "the world is a generated one")
 	_landscape(map)
+	_junction()
 	_pads(map, sim, site)
 	_pods(map, sim, site)
 	_routes(map, sim, site)
@@ -172,6 +174,7 @@ func _waterline(map: Node3D, sim: RefCounted) -> void:
 				lowest = minf(lowest, map._mesh_ground(at.x, at.y) - map.sea_level())
 				wet = wet or is_finite(map._water_height_at(at.x, at.y))
 	check(lowest > 0.02 and not wet, "all coastal parcels keep the largest footprint ashore")
+	_coastal_streets(map, region, sim.geo.regions.size())
 	var harbor: Dictionary = map.harbor_spot(region)
 	if not harbor.is_empty():
 		var shore: Vector2 = harbor.shore
@@ -220,6 +223,61 @@ func _waterline(map: Node3D, sim: RefCounted) -> void:
 	check(
 		spread >= MIN_SHORE_SPREAD, "the coast keeps its shape between grid lines (%.3f)" % spread
 	)
+
+
+## At a T junction the sidewalk opens on the approach side only.
+func _junction() -> void:
+	var streets := Streets.new(func(_x: float, _z: float) -> float: return 0.0)
+	streets.street(PackedVector2Array([Vector2(-2,0), Vector2(2,0)]), "through")
+	streets.street(PackedVector2Array([Vector2(0,-2), Vector2.ZERO]), "lane")
+	var paving := Node3D.new()
+	streets.commit(paving)
+	var mesh: Mesh = paving.get_node("Paving_walk").mesh
+	var vertices: PackedVector3Array = mesh.surface_get_arrays(0)[Mesh.ARRAY_VERTEX]
+	var across_drive: int = 0
+	var opposite: int = 0
+	for i: int in range(0, vertices.size(), 3):
+		var midpoint: Vector3 = (vertices[i] + vertices[i+1] + vertices[i+2]) / 3.
+		if absf(midpoint.x) < .12:
+			if midpoint.z > 0:
+				opposite += 1
+			else:
+				across_drive += 1
+	paving.free()
+	check(across_drive == 0 and opposite > 0, "sidewalk opens at a T junction and continues along its far side")
+
+
+## Exercise the same full-width ribbons and gate construction used by a live town on
+## a bearing deliberately directed out to open water.
+func _coastal_streets(map: Node3D, region: int, region_count: int) -> void:
+	var shore: Dictionary = map._district_survey(region).shore
+	var outward: Vector2 = shore.out
+	var left: Vector2 = outward.orthogonal()
+	var coast: Vector2 = outward * map.DistrictLayout.shore_depth(Vector2.ZERO, shore)
+	var streets := Streets.new(map._paving_height, map._road_is_dry)
+	streets.street(PackedVector2Array([coast - outward * 7.0, coast + outward * 11.0]), "through")
+	streets.street(PackedVector2Array([coast + left * 7.0 - outward * 5.0, coast - left * 7.0 + outward * 5.0]), "lane")
+	var paving := Node3D.new()
+	streets.commit(paving)
+	var lowest: float = INF
+	var samples: int = 0
+	for ribbon: Node in paving.get_children():
+		var mesh: Mesh = ribbon.mesh
+		var points: PackedVector3Array = mesh.surface_get_arrays(0)[Mesh.ARRAY_VERTEX]
+		for v: Vector3 in points:
+			lowest = minf(lowest, map._mesh_ground(v.x, v.z) - map.sea_level())
+		samples += points.size()
+	paving.free()
+	check(samples > 120 and lowest > .025, "asphalt, gutters, footways and paint end ashore (%d vertices, %.3f freeboard)" % [samples, lowest])
+	var wet_end: Vector2 = coast + outward * 10.0
+	var gate: Vector2 = map._dry_gate_end(Vector2.ZERO, wet_end)
+	var gate_dry: Vector2 = map._road_point(gate)
+	check(gate.distance_to(wet_end) > 5.0 and map._road_is_dry(gate_dry), "outbound road ends at its dry gate")
+	var position_count: int = map.town_roads.size()
+	var children: int = map.buildings_root.get_child_count()
+	var gates: int = map.region_gates.size()
+	map._build_road_gate({"a": region, "b": (region + 1) % region_count, "variant": "sea"}, 0.0)
+	check(map.town_roads.size() == position_count and map.region_gates.size() == gates and map.buildings_root.get_child_count() == children, "a sea freight route adds no highway or gantry toward the sea")
 
 
 ## An inland site shows no sea: no sea plane, and its lowest ground stays above the sea's level.
@@ -294,6 +352,10 @@ func _pods(map: Node3D, sim: RefCounted, site: int) -> void:
 
 
 func _routes(map: Node3D, sim: RefCounted, site: int) -> void:
+	var pitch: float = map.DistrictLayout.PARCEL_PITCH
+	var lower: Dictionary = map.slot_lot(Vector2(0,0), "habitat", 0, site)
+	var upper: Dictionary = map.slot_lot(Vector2(0,pitch), "habitat", 1, site)
+	check(is_equal_approx(float(lower.lane), float(upper.lane)), "neighbouring parcel rows share one access road")
 	var traffic: Node = map.traffic
 	check(traffic != null and not traffic.stops.is_empty(), "the town has traffic stops")
 	if traffic == null:

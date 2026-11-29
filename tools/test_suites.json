@@ -3,6 +3,7 @@
   "default_failure": "(?m)^(FAIL[: ]|ERROR: FAIL)|failures=[1-9]",
   "script_errors": "SCRIPT ERROR|Parse Error|WATCHDOG_TIMEOUT|Failed to load script",
   "suites": [
+    {"name": "district_skyline", "script": "res://tests/district_skyline.gd", "success": "DISTRICT_SKYLINE checks=\\d+ failures=0"},
     {"name": "v17_bugs", "script": "res://tests/v17_bugs.gd", "success": "V17_BUGS_RESULT checks=\\d+ failures=0"},
     {"name": "v17_saves", "script": "res://tests/v17_saves.gd", "success": "V17_SAVES_RESULT checks=\\d+ failures=0"},
     {"name": "v17_contract_population", "script": "res://tests/v17_contract_population.gd", "success": "V17_CONTRACT_RESULT checks=\\d+ failures=0"},

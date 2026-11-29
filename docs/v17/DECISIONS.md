@@ -1697,3 +1697,8 @@ factories, so the game's cycle and the payback bands stay as they are.
 ## 1.12.10 — First landing survey
 
 - Base opening surveys on accessible shallow reserves and pre-landing plot counts. End the preview when the first settlement is founded and leave later prospecting in place.
+
+## 1.12.11 district rendering
+
+- Bake screen-space building detail from the same close mesh to preserve the silhouette, pivot, footprint and window placement throughout the regional zoom range.
+- Place the background star along the projected light direction and compress its angular separation to keep it in the orbital framing. Regional sunrise and sunset use the actual local horizon.

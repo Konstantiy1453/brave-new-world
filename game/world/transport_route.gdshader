@@ -2,6 +2,7 @@ shader_type spatial;
 render_mode unshaded, cull_disabled;
 uniform vec4 tint : source_color;
 uniform bool sea;
+uniform bool grounded;
 uniform bool flat_map;
 uniform bool road_lamps;
 uniform sampler2D atlas : filter_linear, repeat_enable;
@@ -13,8 +14,9 @@ void fragment() {
 	vec3 n = normalize(route_point);
 	vec2 uv = flat_map ? vec2(route_point.x / 18.0 + 0.5, 0.5 - route_point.y / 9.0)
 		: vec2(atan(n.x, n.z) / TAU + 0.5, 0.5 - asin(clamp(n.y, -1.0, 1.0)) / PI);
-	if (sea) {
-		if (textureLod(atlas, uv, 0.0).a > 0.47) {
+	if (sea || grounded) {
+		float land = textureLod(atlas, uv, 0.0).a;
+		if ((sea && land > 0.47) || (grounded && land < 0.5)) {
 			discard;
 		}
 	}

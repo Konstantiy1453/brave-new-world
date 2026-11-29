@@ -1,13 +1,20 @@
 {
   "apartment": 0.0741,
+  "arcology": 1.0,
   "civic_center": 0.0606,
   "clinic": 0.1053,
   "commerce": 0.1111,
   "crew_quarters": 0.0645,
+  "culture_center": 1.0,
+  "data_center": 1.0,
   "depot": 0.0909,
+  "exchange": 1.0,
   "farm": 0.1212,
   "habitat": 0.1345,
+  "hospital": 1.0,
+  "institute": 1.0,
   "lab": 0.1156,
+  "machine_works": 1.0,
   "power": 0.1143,
   "processor": 0.0985,
   "school": 0.0513,
@@ -15,5 +22,6 @@
   "vehicle_bus": 0.11,
   "vehicle_truck": 0.11,
   "vehicle_van": 0.11,
+  "vertical_farm": 1.0,
   "water": 0.1111
 }

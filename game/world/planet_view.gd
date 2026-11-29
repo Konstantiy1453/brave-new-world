@@ -541,4 +541,4 @@ func _draw_road_on_globe(route: Dictionary) -> void:
 	if not coordinates.is_empty():
 		var last: Vector2 = coordinates.back()
 		points.append(Geo.unit_point(last.x, last.y) * 3.004)
-	_draw_route_segment(transport_root, points, _route_color(route), sea, false)
+	_draw_route_segment(transport_root, points, _route_color(route), sea, false, not sea and lift == 0.0)

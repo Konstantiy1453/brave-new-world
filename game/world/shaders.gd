@@ -262,8 +262,8 @@ float zonal_wind(float lat) {
 // storms and let the outflow turn at a different speed from the eyewall.
 float cyclone(vec3 p, vec4 storm, float reach, float t) {
 	float strength = abs(storm.w);
-	float angle = acos(clamp(dot(p, storm.xyz), -1.0, 1.0));
-	if (strength < 0.001 || angle >= reach) { return 0.0; }
+	if (strength < 0.001) { return 0.0; }
+	if (dot(p, storm.xyz) <= cos(reach)) { return 0.0; }
 	vec3 north = abs(storm.y) < 0.98 ? vec3(0.0,1.0,0.0) : vec3(0.0,0.0,1.0);
 	vec3 east = normalize(cross(north, storm.xyz));
 	vec2 local = vec2(dot(p,east), -dot(p,cross(storm.xyz,east))) / max(sin(reach),0.001);
@@ -280,6 +280,7 @@ float cloud_density(vec3 p, float t) {
 	vec3 q = p;
 	for (int i = 0; i < 3; i++) {
 		storm = max(storm, cyclone(p, storms[i], storm_radius[i], t));
+		if (abs(storms[i].w) < 0.001) { continue; }
 		float d = acos(clamp(dot(p, storms[i].xyz), -1.0, 1.0));
 		float k = max(0.0, 1.0 - d / max(0.0001, storm_radius[i] * 1.6));
 		q = normalize(turn_about(q, storms[i].xyz, storms[i].w * k * k * 1.6));
@@ -305,7 +306,14 @@ float cloud_density(vec3 p, float t) {
 		float b = textureGrad(cloud_pattern, c + vec2(drift * phase1_cloud, 0.0), dcx, dcy).r;
 		float cloud = mix(a, b, abs(2.0 * phase0_cloud - 1.0));
 		// Near the source composite's polar pinch, reduce the loss of cloud structure.
-		cloud -= smoothstep(0.91, 0.997, abs(q.y)) * (0.08 + 0.27 * cloud_fbm(q * 2.4));
+		if (abs(q.y) > 0.91) {
+			cloud -= smoothstep(0.91, 0.997, abs(q.y)) * (0.08 + 0.27 * cloud_fbm(q * 2.4));
+		}
+		// A faster cirrus streak slides across the wind-driven optical cloud banks, waxing
+		// and waning as the upper air moves through their field. Both projections share it.
+		vec3 high_air = turn_y(p, t * 0.0019) * vec3(1.7, 3.3, 1.7);
+		float veil = smoothstep(0.57, 0.72, texture(noise3d, high_air + vec3(0.0, t * 0.0008, 0.0)).r);
+		cloud += (1.0 - cloud) * veil * 0.26;
 		cloud = pow(smoothstep(0.16, 0.85, cloud + (coverage - 0.5) * 0.26), 1.35);
 		return max(cloud * 0.76, storm * 0.84);
 	}
@@ -731,7 +739,10 @@ void fragment() {
 		float land_relief = smoothstep(8.0, 220.0, h * 4300.0);
 		color = optical_display(base * (1.0 + hill * land_relief));
 	}
-	float cloud = cloud_density(n, weather_time) * cloud_opacity * (optical_v3 ? 0.22 : 1.0);
+	float cloud = 0.0;
+	if (cloud_opacity > 0.0) {
+		cloud = cloud_density(n, weather_time) * cloud_opacity * (optical_v3 ? 0.22 : 1.0);
+	}
 	color *= 1.0 - cloud * 0.25;
 	float facing = dot(n, normalize(sun_local));
 	float dark = (1.0 - smoothstep(-0.08, 0.12, facing)) * day_night;

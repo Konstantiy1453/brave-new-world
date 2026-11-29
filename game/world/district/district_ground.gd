@@ -42,6 +42,7 @@ uniform vec4 fringe_rect = vec4(0.0);
 uniform float metres_per_unit = 16.6;
 uniform vec4 town = vec4(0.0, 0.0, 30.0, 24.0);
 uniform float town_level = 0.0;
+uniform float local_sea = -1000.0;
 // The site's own temperature (degrees) and rainfall: a district is a few kilometres across, so its
 // climate is the site's, with only SITE_LOCAL of the planet's variation across the region.
 uniform vec2 site_climate = vec2(14.0, 0.45);
@@ -140,7 +141,7 @@ void fragment() {
 	float reach = length((world_pos.xz - town.xy) / max(town.zw, vec2(1.0)));
 	// Fades over 1.4 town extents (1.12; the approved district, a single still, over 0.7), so the
 	// close ground does not end in a ring round a small town.
-	float local = 1. - smoothstep(1.0, 2.4, reach);
+	float local = 1. - smoothstep(.76, 2.85, reach + .38 * (broad - .49));
 	float coarse2 = n(m * .165 + vec2(17.2, -31.));
 	float ecology = n(m * .49 + vec2(89., -19.));
 	float scatter = n(m * 1.47 + vec2(-63., 107.));
@@ -179,6 +180,11 @@ void fragment() {
 	float beach = smoothstep(0.028, 0.005, h) * (1.0 - snow) * smoothstep(-2.0, 8.0, t);
 	ground = mix(ground, vec3(.36, .31, .22) * (.85 + .2 * broad) * mix(vec3(1.0), tint, 0.4),
 		beach * 0.55 * (1.0 - local * 0.6));
+	// Sand and the darker band of recently wetted beach follow the local sea mesh.
+	float shore_height = (world_pos.y - local_sea) * metres_per_unit;
+	float sand = (1.0 - smoothstep(1.4, 8.0, shore_height + (broad-.5)*4.0)) * (1.0 - snow);
+	vec3 beach_color = mix(vec3(.117,.126,.110), vec3(.30,.265,.196), smoothstep(0., 3.8, shore_height));
+	ground = mix(ground, beach_color * (.84+.26*broad), sand*.84);
 	// Wet banks along rivers and lakes.
 	ground = mix(ground, ground * vec3(.66, .74, .70), data.b * .5 + river_tint * .12);
 	vec3 drift_at = vec3(world_pos.x + wind.x * weather_time * 3.0, 0.0,

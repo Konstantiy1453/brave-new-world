@@ -11,9 +11,6 @@ const ModelArt = preload("res://world/model_art.gd")
 const Landmarks = preload("res://world/landmarks.gd")
 const DistrictArt = preload("res://world/district/district_art.gd")
 const DistrictStreets = preload("res://world/district/district_streets.gd")
-## Camera distance within which the reviewed buildings are drawn from their high-detail models,
-## in metres; beyond it the game's own models stand in at the same size (1.12).
-const NEAR_DETAIL_M: float = 700.0
 ## The landing camp's width in metres in a generated town, pad included.
 const BASE_HOUSING_M: float = 46.0
 ## Landmarks around the town (`_landmark_spots`): rings in units from the town's centre, spots per
@@ -163,6 +160,7 @@ func _building_signature() -> String:
 					. append(
 						[
 							building.kind,
+							int(building.get("level", 1)),
 							building.get("enabled", true),
 							building.get("active", false),
 							int(building.get("remaining", 0)) > 0,
@@ -173,12 +171,16 @@ func _building_signature() -> String:
 				)
 			var route_state: Array = []
 			for road: Dictionary in state.get("roads", []):
+				if bool(road.get("retired", false)) or selected_region not in [road.get("a", -1), road.get("b", -1)]:
+					continue
 				(
 					route_state
 					. append(
 						[
 							int(road.get("a", -1)),
 							int(road.get("b", -1)),
+							str(road.get("variant", "")),
+							Geo.road_building(road, int(state.get("day", 0))),
 							Geo.road_blocked(road, int(state.get("day", 0))),
 							int(road.get("level", 1)),
 						]
@@ -430,6 +432,19 @@ func _build_colony() -> void:
 		if buildings_root.get_parent() != null:
 			buildings_root.get_parent().remove_child(buildings_root)
 		buildings_root.queue_free()
+	traffic = null
+	ship = null
+	ship_clock = 0.0
+	ship_route.clear()
+	shuttle_flights.clear()
+	company_ship.clear()
+	lamp_lights.clear()
+	region_gates.clear()
+	plot_marks_node = null
+	plot_aids.clear()
+	bridge_runs.clear()
+	_wet_run = {}
+	town_streets = null
 	buildings_root = Node3D.new()
 	buildings_root.name = "LiveSettlementBuildings"
 	surface.add_child(buildings_root)
@@ -535,7 +550,7 @@ func _build_colony() -> void:
 			buildings_root,
 			p + Vector3(0, 1.6, 0),
 			Vector3(.35, .06, .16),
-			_mat("lamps", Color("c4eee1"), .2, .4, 1.3)
+			_mat("lamps", Color("f5d7a5"), .2, .4, 1.3)
 		)
 	_build_outbound_route(offset)
 	_draw_free_plots(settlement)
@@ -668,7 +683,7 @@ func _pods_road(offset: float) -> void:
 		_road(Vector3(offset, 0, 0), Vector3(offset - 6.0, 0, 0))
 		return
 	var spot: Vector2 = _pods_position(offset)
-	var reach: Dictionary = _access(spot)
+	var reach: Dictionary = _access(spot, DistrictLayout.PARCEL_PITCH * .5)
 	var lane: float = float(reach.lane)
 	var front: Vector2 = reach.front
 	_road(Vector3(offset, 0, lane), Vector3(spot.x, 0, lane))
@@ -700,6 +715,9 @@ func _build_road_gate(route: Dictionary, offset: float) -> void:
 	var b: int = int(route.get("b", -1))
 	if selected_region != a and selected_region != b:
 		return
+	# Sea freight is drawn at the quay. The seaward compass bearing has no land gate.
+	if str(route.get("variant", "")) == "sea":
+		return
 	var destination: int = b if selected_region == a else a
 	var to: Dictionary = world.regions[destination]
 	var direction := _point_to_local(float(to.lat), float(to.lon)).normalized()
@@ -718,10 +736,14 @@ func _build_road_gate(route: Dictionary, offset: float) -> void:
 	)
 	var start := Vector2(offset, 0)
 	if Geo.is_generated(str(world.version)) and absf(direction.x) > 0.5:
-		start.y = LANE_OFFSET
+		start.y = DistrictLayout.PARCEL_PITCH * .5
 	var finish := start + direction * gate_reach
 	finish.x = clampf(finish.x, -half_width + 2.0, half_width - 2.0)
 	finish.y = clampf(finish.y, -half_depth + 2.0, half_depth - 2.0)
+	if field_has_sea and town_streets != null:
+		finish = _dry_gate_end(start, finish)
+	if finish.distance_squared_to(start) < 1.0:
+		return
 	if str(route.get("variant", "")) == "shuttle":
 		_build_shuttle_pad(route, finish, direction, to, start)
 		return
@@ -729,10 +751,13 @@ func _build_road_gate(route: Dictionary, offset: float) -> void:
 	var day: int = int(state.get("day", 0))
 	if not Geo.road_building(route, day) and not Geo.road_blocked(route, day):
 		region_gates.append({"end": finish, "junction": start})
-	var gate := Vector3(finish.x, _ground(finish.x, finish.y), finish.y)
+	var drawing: bool = town_streets != null
+	var at: Vector2 = _road_point(finish) if drawing else finish
+	var toward: Vector2 = _road_point(finish - direction) if drawing else finish - direction
+	var gate := Vector3(at.x, _mesh_ground(at.x, at.y), at.y)
 	var blocked: bool = Geo.road_blocked(route, int(state.get("day", 0)))
 	# The gantry spans the road: across it is x when the road runs along z.
-	var across_yaw: float = 0.0 if absf(direction.y) > absf(direction.x) else PI * 0.5
+	var across_yaw: float = atan2(at.x - toward.x, at.y - toward.y)
 	var gantry: MeshInstance3D = ModelArt.instance(
 		"route_gate", func(slot: String) -> Material: return _art_material(slot, {}, true)
 	)
@@ -750,7 +775,7 @@ func _build_road_gate(route: Dictionary, offset: float) -> void:
 			"road_closure", func(slot: String) -> Material: return _art_material(slot, {}, true)
 		)
 		if closure != null:
-			var near: Vector2 = finish - direction * 2.2
+			var near: Vector2 = _road_point(finish - direction * 2.2) if drawing else finish - direction * 2.2
 			closure.position = Vector3(near.x, _ground(near.x, near.y) + .02, near.y)
 			closure.rotation.y = across_yaw
 			buildings_root.add_child(closure)
@@ -770,6 +795,37 @@ func _build_road_gate(route: Dictionary, offset: float) -> void:
 	label.position = gate + Vector3(0, 2.9, 0)
 	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	buildings_root.add_child(label)
+
+
+## Keep traffic and paving on the same surveyed curve where a lane skirts the coast.
+func _road_point(plain: Vector2) -> Vector2:
+	var point: Vector2 = DistrictPlan.warp(plain, district_key())
+	if field_has_sea and parcel_surveys.has(selected_region):
+		var shore: Dictionary = parcel_surveys[selected_region].shore
+		if not shore.is_empty():
+			var depth: float = DistrictLayout.shore_depth(point, shore)
+			if depth < 2.5:
+				point -= Vector2(shore.out) * (2.5 - depth)
+	return point
+
+
+func _road_is_dry(at: Vector2) -> bool:
+	return not field_has_sea or _mesh_ground(at.x, at.y) > sea_level() + .035
+
+
+## Leave the gate's full span on land before the first wet cross-section.
+func _dry_gate_end(start: Vector2, finish: Vector2) -> Vector2:
+	var across: Vector2 = (finish - start).normalized().orthogonal() * 1.35
+	var key: int = district_key()
+	var end: Vector2 = start
+	var steps: int = maxi(1, ceili(start.distance_to(finish) / .35))
+	for i: int in range(1, steps + 1):
+		var at: Vector2 = start.lerp(finish, float(i) / steps)
+		var actual: Vector2 = DistrictPlan.warp(at, key)
+		if not (_road_is_dry(actual) and _road_is_dry(actual + across) and _road_is_dry(actual - across)):
+			break
+		end = at
+	return end
 
 
 ## Service roads follow the height field; the same path crosses channels as a raised bridge.
@@ -926,7 +982,7 @@ func _build_harbor(settlement: Dictionary) -> void:
 		vessel,
 		Vector3(0, SHIP_LAMP_HEIGHT, 0),
 		0.16,
-		_mat("lamps", Color("c4eee1"), .2, .4, 1.3),
+		_mat("lamps", Color("f5d7a5"), .2, .4, 1.3),
 		8,
 		4
 	)
@@ -1079,7 +1135,7 @@ func _build_quay_lamps(spot: Dictionary, sea_level: float) -> void:
 	var heading: Vector2 = spot.heading
 	var side := Vector2(-heading.y, heading.x)
 	var pole: StandardMaterial3D = _mat("quay_pole", Color("5d6b73"), .5, .5)
-	var lamp: StandardMaterial3D = _mat("lamps", Color("c4eee1"), .2, .4, 1.3)
+	var lamp: StandardMaterial3D = _mat("lamps", Color("f5d7a5"), .2, .4, 1.3)
 	for step: Array in LightField.QUAY_STEPS:
 		var at: Vector2 = spot.shore + heading * float(step[0]) + side * float(step[1])
 		var base: float = maxf(_ground(at.x, at.y), sea_level)
@@ -1154,7 +1210,7 @@ func _build_signal_buoy(spot: Dictionary, sea_level: float) -> void:
 	var hull := _mat("signal_buoy", Color("d9a441"), .3, .5)
 	_box(buoy, Vector3(0, .15, 0), Vector3(.5, .3, .5), hull)
 	_box(buoy, Vector3(0, .7, 0), Vector3(.08, .9, .08), hull)
-	_sphere(buoy, Vector3(0, 1.2, 0), .16, _mat("lamps", Color("c4eee1"), .2, .4, 1.3), 8, 4)
+	_sphere(buoy, Vector3(0, 1.2, 0), .16, _mat("lamps", Color("f5d7a5"), .2, .4, 1.3), 8, 4)
 
 
 ## A shuttle line lands on a lit pad at the edge of town, where the service lane ends. The craft
@@ -1401,10 +1457,10 @@ func _art_base(active: bool, pit_depth: float = 0.0) -> ArrayMesh:
 ## A building on the plot grid is reached from the lane between its row and the next row towards
 ## the middle of town, by a short spur that stops at the front of its pad, and it faces that lane
 ## (the models' front is +z). Vehicles wait at the spur's end, never inside the building.
-static func _access(slot: Vector2) -> Dictionary:
+static func _access(slot: Vector2, half_pitch: float = LANE_OFFSET) -> Dictionary:
 	var side: float = -1.0 if slot.y > 0.0 else 1.0
 	return {
-		"lane": slot.y + side * LANE_OFFSET,
+		"lane": slot.y + side * half_pitch,
 		"front": Vector2(slot.x, slot.y + side * PAD_FRONT),
 		"yaw": 0.0 if side > 0.0 else PI,
 	}
@@ -1462,14 +1518,6 @@ func _dress_building(
 	dressed.scale = Vector3.ONE * scale
 	# Seated on the pad top; a pit's floor on the ground.
 	dressed.position.y = .08 + _pit_depth(art, complete)
-	if metric and complete and id == str(art.model) and DistrictPlan.REVIEWED_M.has(str(building.kind)):
-		# Both distance levels occupy the approved footprint and have the same roof height.
-		var size: Vector2 = DistrictPlan.footprint(str(building.kind))
-		var bounds: AABB = dressed.mesh.get_aabb()
-		var tall: float = float(DistrictPlan.REVIEWED_HEIGHT_M[str(building.kind)]) * DistrictPlan.UNIT
-		dressed.scale = Vector3(size.x, tall, size.y) / bounds.size
-		var pivot := Vector3(bounds.get_center().x, bounds.position.y, bounds.get_center().z)
-		dressed.position = -(dressed.basis * pivot)
 	model.add_child(dressed)
 	if complete and id == str(art.model):
 		var addons: Array = art.get("addons", [])
@@ -1526,7 +1574,7 @@ func _art_material(slot: String, art: Dictionary, active: bool) -> Material:
 ## Street lamps: their glass is the lamp light the map turns up after dark.
 func _lamp_slot_material(slot: String) -> Material:
 	if slot == "glass":
-		return _mat("lamps", Color("c4eee1"), .2, .4, 1.3)
+		return _mat("lamps", Color("f5d7a5"), .2, .4, 1.3)
 	return _art_material(slot, {}, true)
 
 

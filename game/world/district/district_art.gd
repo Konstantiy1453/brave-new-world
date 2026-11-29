@@ -4,7 +4,7 @@ extends RefCounted
 ## the district's metric scale (district_plan.gd). From the handoff's region_assets.gd, finishes.gd
 ## and crop_site.gd. The reviewed buildings face -z and the vehicles +z in their own meshes; the
 ## nodes made here face +z, as the game's models do. Widths follow revision 06 (1.3 times the
-## models' own); heights keep the models' own metres, as the approved scene draws them.
+## models' own); the district plan sets the skyline in metres.
 
 const DistrictIO = preload("res://world/district/district_io.gd")
 const DistrictPlan = preload("res://world/district/district_plan.gd")
@@ -75,9 +75,9 @@ const ROOF: Dictionary = {
 }
 ## Window glow: colour and strength lit, as the approved dusk shows an occupied town.
 const GLOW: Dictionary = {
-	"window_warm": ["e8b17b", .30],
-	"window_dim": ["b38968", .025],
-	"window_cool": ["8bacbc", .15],
+	"window_warm": ["f7b575", .84],
+	"window_dim": ["b38968", .08],
+	"window_cool": ["a1c9d5", .39],
 	"salon_glass": ["97b2a8", .047]
 }
 
@@ -87,34 +87,33 @@ static var _textures: Dictionary = {}
 static var _units: Dictionary = {}
 static var _shader: Shader
 static var _patina: Texture2D
+static var _night: float = 0.0
+static var _lit_glass: Array[ShaderMaterial] = []
 
 
 static func has_model(kind: String) -> bool:
-	return DistrictPlan.REVIEWED_M.has(kind) and _mesh(kind) != null
+	return DistrictPlan.has_district_model(kind) and _mesh(kind) != null
 
 
 ## A building of a reviewed kind at its metric size, front to +z, standing on its local origin.
-## `lit` lights its windows (an occupied home after dark); `cropped` takes the approved cropped
-## platform where there is one.
-static func building(kind: String, lit: bool) -> Node3D:
+## Occupied windows follow the local night level. Cropped sites retain the original model pivot.
+static func building(kind: String, lit: bool, yaw: float = 0.0) -> MeshInstance3D:
+	if not DistrictPlan.has_district_model(kind):
+		return null
 	var mesh: ArrayMesh = _mesh(kind)
 	if mesh == null:
 		return null
-	var holder := Node3D.new()
-	holder.name = "Reviewed_" + kind
 	var item := MeshInstance3D.new()
+	item.name = "Reviewed_" + kind
 	item.mesh = mesh
-	var bounds: AABB = mesh.get_aabb()
+	var bounds: AABB = mesh.get_meta("uncropped_bounds", mesh.get_aabb())
 	var size: Vector2 = DistrictPlan.footprint(kind)
-	item.scale = Vector3(size.x, float(DistrictPlan.REVIEWED_HEIGHT_M[kind]) * DistrictPlan.UNIT, size.y) / bounds.size
-	item.rotation.y = PI
+	item.scale = Vector3(size.x, DistrictPlan.height_m(kind) * DistrictPlan.UNIT, size.y) / bounds.size
+	item.rotation.y = PI + yaw
 	var pivot := Vector3(bounds.get_center().x, bounds.position.y, bounds.get_center().z)
 	item.position = -(item.basis * pivot)
 	_finish(item, kind, lit)
-	if kind in CROPPED:
-		_crop(item, kind)
-	holder.add_child(item)
-	return holder
+	return item
 
 
 ## A vehicle of `kind` (bus, truck, van) at its metric length, front to +z, wheels on its origin.
@@ -141,29 +140,20 @@ static func vehicle(kind: String) -> Node3D:
 
 static func _mesh(id: String) -> ArrayMesh:
 	if not _meshes.has(id):
-		var path: String = DIR + "meshes/" + id + ".res"
+		var folder: String = "cropped/" if id in CROPPED else "meshes/"
+		var path: String = DIR + folder + id + ".res"
 		_meshes[id] = ResourceLoader.load(path) if ResourceLoader.exists(path) else null
 	return _meshes[id]
 
 
-static func _crop(item: MeshInstance3D, kind: String) -> void:
-	var key: String = "cropped/" + kind
-	if not _meshes.has(key):
-		var path: String = DIR + "cropped/" + kind + ".res"
-		_meshes[key] = ResourceLoader.load(path) if ResourceLoader.exists(path) else null
-	var replacement: ArrayMesh = _meshes[key]
-	if replacement == null:
+## Occupancy is set when the town is built. The shared glass materials follow the local sky.
+static func set_night(amount: float) -> void:
+	var level := clampf(amount, 0.0, 1.0)
+	if absf(level - _night) < 0.004:
 		return
-	var slots: Dictionary = {}
-	var previous: ArrayMesh = item.mesh
-	for index: int in range(previous.get_surface_count()):
-		slots[previous.surface_get_name(index)] = item.get_surface_override_material(index)
-	for index: int in range(replacement.get_surface_count()):
-		if not slots.has(replacement.surface_get_name(index)):
-			return
-	item.mesh = replacement
-	for index: int in range(replacement.get_surface_count()):
-		item.set_surface_override_material(index, slots[replacement.surface_get_name(index)])
+	_night = level
+	for material: ShaderMaterial in _lit_glass:
+		material.set_shader_parameter("night_light", level)
 
 
 static func _finish(item: MeshInstance3D, id: String, lit: bool) -> void:
@@ -233,6 +223,9 @@ static func _finish_material(id: String, slot: String, lit: bool) -> ShaderMater
 	if GLOW.has(slot):
 		m.set_shader_parameter("glow", Color(GLOW[slot][0]))
 		m.set_shader_parameter("warmth", float(GLOW[slot][1]) if lit else 0.0)
+		if lit:
+			m.set_shader_parameter("night_light", _night)
+			_lit_glass.append(m)
 	return m
 
 
