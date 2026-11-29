@@ -1,5 +1,11 @@
 # Colony Charter — Progress
 
+## 1.12.12 — Breaking surf and a distant orbital sun
+
+Coastal districts use the final terrain heights to locate the waterline. Swells lift the water surface, short ripples cross them, and broken foam fronts approach the shore. Water depth controls the change from green shallows to blue offshore water. The regional capture script can record the same harbour at three camera distances from a saved expedition.
+
+The orbital sun now occupies a direction in the distant sky. Its halo can pass behind the planet or out of frame. Auto-rotation moves the terrain under the sun, and orbital zoom preserves the sun's angular size. Right-drag sensitivity follows the vertical field of view and the viewport height.
+
 ## 1.12.11 — District coast, skyline and orbital daylight
 
 Generated districts start at 138 × 118 units. Coastal highways and footways use a dry-width test, and sea routes use the harbour. Shared terrain vertices, instanced street lamps and screen-space building LODs support the larger scene. Occupied windows and entrance lights follow the local sky. The globe shows a diffuse stellar glare along the projected day-side bearing. Moving weather and the local horizon render in Compatibility and Forward+.

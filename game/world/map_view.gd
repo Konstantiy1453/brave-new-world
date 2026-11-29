@@ -6,9 +6,9 @@ const DAY_AMBIENT: Color = Color("8aacbe")
 const NIGHT_AMBIENT: Color = Color("738eb1")
 const DAY_SKY: Color = Color("080f1c")
 const NIGHT_SKY: Color = Color("03070f")
-## Deep space on the globe: the dome's radius, and the star's distance and size (scene units).
+## Sky geometry fits inside the clip planes. The projection marker is far outside the planet's orbit.
 const SPACE_RADIUS: float = 320.0
-const STAR_DISTANCE: float = 200.0
+const STAR_DISTANCE: float = 100_000.0
 const SPACE_SHADER: String = """
 shader_type spatial;
 render_mode unshaded, cull_front, depth_draw_never, fog_disabled, shadows_disabled;
@@ -16,10 +16,8 @@ uniform bool optical_sky = false;
 uniform vec3 band_normal = vec3(0.32, 0.86, 0.40);
 uniform vec3 star_direction = vec3(0.0, 0.0, -1.0);
 varying vec3 dir;
-varying vec3 world_point;
 void vertex() {
 	dir = normalize(VERTEX);
-	world_point = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 }
 float hash(vec3 p) {
 	p = fract(p * 0.3183099 + 0.1);
@@ -63,18 +61,23 @@ void fragment() {
 	float s = hash(cell);
 	float star = step(0.9972, s) * (0.3 + 0.7 * hash(cell + 3.1));
 	star += step(0.990, s) * band * 0.35;
-	col += vec3(0.72, 0.80, 1.0) * star * 0.55;
+	float separation = max(0.0, 1.0 - dot(d, star_direction));
+	float dark_sky = smoothstep(0.005, 0.04, separation);
+	col += vec3(0.72, 0.80, 1.0) * star * 0.55 * dark_sky;
 	if (optical_sky) {
 		col = col * 0.64 + vec3(0.002, 0.005, 0.013);
 		if (!OUTPUT_IS_SRGB) { col = pow(col, vec3(2.2)); }
 	}
-	// The photosphere and bloom live in the background itself, including on Compatibility.
-	float separation = max(0.0, 1.0 - dot(normalize(world_point - CAMERA_POSITION_WORLD), star_direction));
-	float core = exp(-separation * 1180.0);
-	float glow = exp(-separation * 155.0);
-	float halo = exp(-separation * 43.0);
-	ALBEDO = col + vec3(2.8, 2.64, 2.25) * core + vec3(0.94, 0.65, 0.38) * glow
-			+ vec3(0.20, 0.10, 0.045) * halo;
+	// Angular radiance of a distant source, from its small overexposed centre to the outer halo.
+	// Broader equatorial streamers give the diffuse corona a direction in the sky.
+	float latitude = dot(d - star_direction, vec3(0.19, 0.95, -0.24));
+	float across = latitude * latitude;
+	vec3 glare = vec3(0.50, 0.55, 0.60) * exp(-7200.0 * separation)
+			+ vec3(0.61, 0.54, 0.41) * exp(-630.0 * separation)
+			+ vec3(0.35, 0.26, 0.16) * exp(-86.0 * separation - 32.0 * across)
+			+ vec3(0.11, 0.075, 0.047) * exp(-21.0 * separation - 20.0 * across);
+	col += OUTPUT_IS_SRGB ? glare : pow(glare, vec3(2.2));
+	ALBEDO = col;
 }
 """
 ## The air over a generated region: the horizon colour by day, at dusk and at night, and the haze
@@ -450,8 +453,11 @@ func orbit(dx: float, dy: float) -> void:
 	elif mode == "planet":
 		focus_site = -1
 		sky.hold_spin()
-		planet_yaw -= dx * .005
-		planet_pitch = clampf(planet_pitch + dy * .004, -1.25, 1.25)
+		# A pixel of drag near the centre pans the distant sky by one pixel.
+		var viewport_height: float = maxf(1.0, get_viewport().get_visible_rect().size.y)
+		var radians_per_pixel: float = 2.0 * tan(deg_to_rad(camera.fov) * 0.5) / viewport_height
+		planet_yaw -= dx * radians_per_pixel
+		planet_pitch = clampf(planet_pitch + dy * radians_per_pixel, -1.25, 1.25)
 	else:
 		local_yaw -= dx * .005
 		local_pitch = clampf(local_pitch + dy * .004, REGION_LOWEST_PITCH, 1.35)
@@ -866,7 +872,11 @@ func _region_haze() -> void:
 ## On the globe the light comes from the real sun (or over the viewer's shoulder without day and
 ## night). In a region the sun stands where it stands over that site on the turning planet.
 func _aim_sun() -> void:
-	_place_space()
+	var toward_sun: Vector3 = sky.sun_world()
+	if mode == "planet" and is_instance_valid(planet):
+		toward_sun = (planet.global_basis * _map_sun_local()).normalized()
+	# With day/night off, shoulder lighting fills the map while the star keeps its sky bearing.
+	_place_space(toward_sun if day_night_enabled or not timelapse.is_empty() else sky.sun_world())
 	if sun_light == null:
 		return
 	if mode == "region" and day_night_enabled and not world.is_empty():
@@ -876,7 +886,6 @@ func _aim_sun() -> void:
 	if mode != "planet":
 		sun_light.rotation_degrees = SUN_ROTATION
 		return
-	var toward_sun: Vector3 = planet.global_basis * _map_sun_local() if planet != null else sky.sun_world()
 	sun_light.look_at_from_position(toward_sun * 10.0, Vector3.ZERO, _up_hint(toward_sun))
 
 
@@ -943,7 +952,8 @@ func _region_air(daylight: float, dusk: float, evening: float = 0.0,
 		mode == "region" and not world.is_empty() and Geo.is_generated(str(world.version))
 	)
 	if star_field != null:
-		star_field.visible = not landscape
+		# The overview draws its stars in the directional sky, including their fade in the glare.
+		star_field.visible = not landscape and mode != "planet"
 	if environment == null:
 		return
 	environment.fog_enabled = landscape
@@ -1117,40 +1127,28 @@ func _build_space() -> void:
 	space_dome.material_override = sky_material
 	space_dome.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(space_dome)
-	# Anchor used by camera framing and projected-light probes.
+	# A world-space marker for projection and visibility probes. The shader draws the source.
 	star_glare = Node3D.new()
 	star_glare.name = "StarGlare"
 	add_child(star_glare)
-	_place_space()
+	_place_space(sky.sun_world())
 
 
-## The overview compresses the star's distance on screen while keeping its bearing from the
-## daylit hemisphere. At conjunction it moves behind the planet and the depth buffer hides it.
-func _place_space() -> void:
+## Draw the celestial sphere in directions from the eye. Only changes of orientation shift the
+## sky in the frame. Changing distance or turning the planet beneath the camera has no parallax.
+func _place_space(toward_sun: Vector3) -> void:
+	if space_dome == null:
+		return
 	var on_globe: bool = mode == "planet"
-	if space_dome != null and is_instance_valid(space_dome):
-		space_dome.visible = on_globe
-	if star_glare != null and is_instance_valid(star_glare):
-		star_glare.visible = on_globe
-		if on_globe and planet != null and camera != null:
-			var sun: Vector3 = planet.global_basis * _map_sun_local()
-			var eye: Vector3 = camera.get_camera_transform().origin
-			var sight: Vector3 = eye.normalized()
-			var tangent: Vector3 = sun - sight * sun.dot(sight)
-			var middle: Vector2 = camera.unproject_position(Vector3.ZERO)
-			var edge: Vector2 = camera.unproject_position(tangent.normalized() * GLOBE_RADIUS)
-			var offset: Vector2 = (edge - middle) * 1.48 * smoothstep(0.015, 0.23, tangent.length())
-			# Scale the offset along its ray on narrow windows and at close orbital zoom.
-			var bounds: Vector2 = get_viewport().get_visible_rect().size
-			var margin: float = bounds.y * 0.075
-			var room := Vector2(bounds.x - margin - middle.x if offset.x > 0.0 else middle.x - margin,
-					bounds.y - margin - middle.y if offset.y > 0.0 else middle.y - margin)
-			var scale_to_fit: float = minf(room.x / maxf(absf(offset.x), 0.001),
-					room.y / maxf(absf(offset.y), 0.001))
-			var target: Vector2 = middle + offset * clampf(scale_to_fit, 0.0, 1.0)
-			var ray: Vector3 = camera.project_ray_normal(target)
-			star_glare.global_position = eye + ray * STAR_DISTANCE
-			(space_dome.material_override as ShaderMaterial).set_shader_parameter("star_direction", ray)
+	space_dome.visible = on_globe
+	star_glare.visible = on_globe
+	if not on_globe:
+		return
+	var eye: Vector3 = camera.get_camera_transform().origin
+	space_dome.global_position = eye
+	var material := space_dome.material_override as ShaderMaterial
+	material.set_shader_parameter("star_direction", toward_sun)
+	star_glare.global_position = toward_sun * STAR_DISTANCE
 
 
 func _exit_tree() -> void:

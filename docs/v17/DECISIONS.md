@@ -1702,3 +1702,8 @@ factories, so the game's cycle and the payback bands stay as they are.
 
 - Bake screen-space building detail from the same close mesh to preserve the silhouette, pivot, footprint and window placement throughout the regional zoom range.
 - Place the background star along the projected light direction and compress its angular separation to keep it in the orbital framing. Regional sunrise and sunset use the actual local horizon.
+
+## 1.12.12 coastal surf and orbital sky
+
+- Sample signed water depth and distance to the shoreline on the final district terrain so that foam can advance along both sloping beaches and steep harbour banks.
+- Use the solar bearing in the camera-centred sky dome to remove orbital zoom parallax. The day/night preference still controls the overview's surface lighting.

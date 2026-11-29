@@ -8,6 +8,7 @@ const DistrictLayout = preload("res://world/district/district_layout.gd")
 const DistrictPlan = preload("res://world/district/district_plan.gd")
 const WorldGen2 = preload("res://world/geo2/world_gen2.gd")
 const DistrictGround = preload("res://world/district/district_ground.gd")
+const DistrictIO = preload("res://world/district/district_io.gd")
 ## Older worlds keep the field they were drawn on, to the vertex; towns on newer ones need more room.
 const OLD_FIELD: Dictionary = {
 	"res": 86, "width": 57.0, "depth": 47.0, "trees": 160, "gate": 24.0, "rows": 2
@@ -103,6 +104,8 @@ const WATERLINE_BAND: float = 0.3
 ## Detail fades out over the coarse far rings of the landscape, past the field's edge.
 const DETAIL_FADE: Vector2 = Vector2(10.0, 60.0)
 const SLOT_SPACING: float = 6.0
+static var _coastal_spectrum: Texture2D
+
 var field_res: int = int(OLD_FIELD.res)
 var field_width: float = float(OLD_FIELD.width)
 var field_depth: float = float(OLD_FIELD.depth)
@@ -1021,7 +1024,7 @@ func _build_landscape(token: int) -> bool:
 	terrain.material_override = ground_material
 	surface.add_child(terrain)
 	_build_lakes()
-	_build_sea()
+	_build_sea(relief, xs, zs)
 	# A generated world's nature is drawn with its town, clear of the paving (district_nature.gd).
 	return true
 
@@ -1483,38 +1486,101 @@ func _build_lakes() -> void:
 		)
 
 
-## One plane at sea level; the terrain itself draws the shoreline where it rises through it.
-func _build_sea() -> void:
+## Store the horizontal distance to the closest wet/dry crossing as well as water depth.
+## The wavefront can then run toward a steep quay or a shallow beach at the same speed.
+func _coast_texture(heights: PackedFloat32Array, xs: PackedFloat32Array, zs: PackedFloat32Array,
+		level: float) -> ImageTexture:
+	var w: int = xs.size()
+	var h: int = zs.size()
+	var distance := PackedFloat32Array()
+	distance.resize(w * h)
+	distance.fill(9.0)
+	# Locate the actual sub-cell intersection on every edge that crosses sea level.
+	for z: int in range(h):
+		for x: int in range(w):
+			var i: int = z * w + x
+			var here: float = heights[i] - level
+			if x > 0 and (here > 0.0) != (heights[i - 1] > level):
+				var step_x: float = xs[x] - xs[x - 1]
+				var d: float = step_x * absf(here / (heights[i] - heights[i - 1]))
+				distance[i] = minf(distance[i], d)
+				distance[i - 1] = minf(distance[i - 1], step_x - d)
+			if z > 0 and (here > 0.0) != (heights[i - w] > level):
+				var step_z: float = zs[z] - zs[z - 1]
+				var d: float = step_z * absf(here / (heights[i] - heights[i - w]))
+				distance[i] = minf(distance[i], d)
+				distance[i - w] = minf(distance[i - w], step_z - d)
+	# Two chamfer sweeps propagate only the narrow band used for breaking surf. Axis
+	# lengths follow the actual survey, including its widely spaced outer rings.
+	for direction: int in [1, -1]:
+		for iz: int in range(h):
+			var z: int = iz if direction == 1 else h - 1 - iz
+			var prev_z: int = z - direction
+			var dz: float = absf(zs[z] - zs[prev_z]) if iz > 0 else 0.0
+			for ix: int in range(w):
+				var x: int = ix if direction == 1 else w - 1 - ix
+				var i: int = z * w + x
+				var prev_x: int = x - direction
+				if ix > 0:
+					var dx: float = absf(xs[x] - xs[prev_x])
+					distance[i] = minf(distance[i], distance[i - direction] + dx)
+					if iz > 0:
+						distance[i] = minf(distance[i], distance[prev_z * w + prev_x] + Vector2(dx, dz).length())
+				if iz > 0:
+					distance[i] = minf(distance[i], distance[prev_z * w + x] + dz)
+					if ix < w - 1:
+						var other_dx: float = absf(xs[x + direction] - xs[x])
+						distance[i] = minf(distance[i], distance[prev_z * w + x + direction] + Vector2(other_dx, dz).length())
+	var data := PackedByteArray()
+	data.resize(2 * heights.size())
+	for i: int in range(heights.size()):
+		var depth: float = level - heights[i]
+		data[2 * i] = clampi(roundi(128.0 + depth * 30.0), 0, 255)
+		data[2 * i + 1] = roundi(128.0 + signf(depth) * distance[i] * 14.0)
+	return ImageTexture.create_from_image(Image.create_from_data(w, h, false, Image.FORMAT_RG8, data))
+
+
+func _build_sea(relief := PackedFloat32Array(), xs := PackedFloat32Array(), zs := PackedFloat32Array()) -> void:
 	if not field_has_sea:
 		return
-	var sea_height: float = -.72 if str(world.version) == "CC-GEO-1.4" else sea_level()
+	var level: float = -.72 if str(world.version) == "CC-GEO-1.4" else sea_level()
+	var span := Vector2(field_width, field_depth)
 	var plane := PlaneMesh.new()
-	plane.size = Vector2(field_width, field_depth)
-	if Geo.is_generated(str(world.version)):
-		# Under the whole landscape and on to the horizon.
-		plane.size = Vector2(field_width, field_depth) + Vector2.ONE * (APRON_REACH * 2.0 + 200.0)
-	var water: ShaderMaterial = _water_material("sea", Color("285e76"))
-	if Geo.is_generated(str(world.version)) and not height_field.is_empty():
-		# Signed depth is from the final graded terrain. The same wet edge is visible
-		# from overhead and at the low street camera, including surveyed harbours.
-		var side: int = field_res + 1
-		var depths := PackedByteArray()
-		depths.resize(side * side)
-		for k: int in range(depths.size()):
-			depths[k] = clampi(roundi(128.0 + (sea_height - height_field[k]) * 30.0), 0, 255)
-		var image := Image.create_from_data(side, side, false, Image.FORMAT_L8, depths)
-		water = ShaderMaterial.new()
-		water.shader = preload("res://world/district/coastal_water.gdshader")
-		water.set_shader_parameter("depth_map", ImageTexture.create_from_image(image))
-		water.set_shader_parameter("field_size", Vector2(field_width, field_depth))
-		water.set_shader_parameter("noise3d", Shaders.noise_texture())
-	var sea := _mesh(surface, plane, Vector3(0, sea_height, 0), water)
+	plane.size = span
+	var rings: int = 0
+	if relief.is_empty():
+		# Legacy floating cutaways use the same water, ending precisely at their edges.
+		relief = height_field
+		xs.resize(field_res + 1)
+		zs.resize(field_res + 1)
+		for i: int in range(field_res + 1):
+			var f: float = float(i) / field_res - 0.5
+			xs[i] = field_width * f
+			zs[i] = field_depth * f
+	else:
+		rings = APRON_RINGS
+		plane.size += Vector2.ONE * (2.0 * APRON_REACH + 200.0)
+	# Span about a district unit per vertex across the town. The shader stretches the
+	# outer strips while retaining this single draw and the original culling bounds.
+	plane.subdivide_width = clampi(ceili(field_width * 0.7), 40, 112)
+	plane.subdivide_depth = clampi(ceili(field_depth * 0.7), 32, 100)
+	var water := ShaderMaterial.new()
+	water.shader = preload("res://world/district/coastal_water.gdshader")
+	if _coastal_spectrum == null:
+		_coastal_spectrum = DistrictIO.texture("res://assets/district/env/coastal_spectrum.png")
+	water.set_shader_parameter("spectrum", _coastal_spectrum)
+	water.set_shader_parameter("depth_map", _coast_texture(relief, xs, zs, level))
+	water.set_shader_parameter("field_size", span)
+	water.set_shader_parameter("sea_size", plane.size)
+	water.set_shader_parameter("apron_rings", float(rings))
+	water.set_shader_parameter("apron_reach", APRON_REACH)
+	var sea := _mesh(surface, plane, Vector3(0, level, 0), water)
 	sea.name = "Sea"
+	sea.extra_cull_margin = 0.2
 	sea.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 
-## Moving water: rippling normals over the same colours as before. A CC-GEO-2.3 district takes
-## NATURAL_WATER instead.
+## Lakes retain their own water tint and scale.
 func _water_material(kind: String, tint: Color) -> ShaderMaterial:
 	var key: String = "water_" + kind
 	if not mats.has(key):
