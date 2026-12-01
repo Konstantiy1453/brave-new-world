@@ -508,6 +508,7 @@ static func restart(sim, difficulty: String, path: String) -> String:
 	var error: String = next._validate_save(next.state)
 	if error != "":
 		return error
+	next.Sites.expand_districts(next.state.world)
 	error = next.save_game(path)
 	if error != "":
 		return "重开未提交：" + error

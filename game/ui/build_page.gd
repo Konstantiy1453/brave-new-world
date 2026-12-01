@@ -205,7 +205,9 @@ static func _build_facility(
 	D.label(column, str(spec.name), 22, D.INK)
 	D.label(column, str(spec.description), D.BODY - 1, D.MUTED)
 	D.heading(column, "建设地块")
-	if choices.size() > 1 and str(choices[0].kind) != "general":
+	if bool(spec.get("plotless", false)):
+		D.label(column, "由地区自动选址", D.BODY, D.INK)
+	elif choices.size() > 1:
 		var names: Array = []
 		var picked: int = 0
 		for index: int in range(choices.size()):
@@ -221,7 +223,7 @@ static func _build_facility(
 				g.build_plots[key] = int(choices[id].index)
 				g.populate_current_page()
 		)
-		D.label(column, "可选 %d 块地，默认最好的一块。" % choices.size(), D.CAPTION, D.MUTED)
+		D.label(column, "可选 %d 块地" % choices.size(), D.CAPTION, D.MUTED)
 	elif choices.is_empty():
 		D.label(column, "这里没有适合它的空地。", D.BODY, D.RED)
 	else:

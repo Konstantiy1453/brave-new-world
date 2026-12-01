@@ -65,9 +65,12 @@ static func landing_survey(sim: RefCounted, report: Dictionary) -> Dictionary:
 
 
 static func _site_for_report(sim: RefCounted, report: Dictionary) -> Dictionary:
-	return SiteGen.site_at(
+	var site: Dictionary = SiteGen.site_at(
 		sim.geo, sim.progression_geo(), float(report.lat), float(report.lon), sim.state.world.regions.size()
 	)
+	if WorldGen.is_generated(str(sim.geo.version)):
+		sim.Sites.add_edge_plots(site)
+	return site
 
 
 ## What makes the ground itself unsuitable, in the order a player would want to hear it.

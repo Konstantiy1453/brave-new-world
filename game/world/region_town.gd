@@ -10,9 +10,9 @@ const TOWN_GROUND_MARGIN: float = 8.0
 ## The close ground reaches at least this far from a town's middle (units, about 600 m): a new
 ## town of a few buildings otherwise stood on a small disc of it, ringed by the far ground.
 const TOWN_GROUND_MIN_REACH: float = 36.0
-## A lane stops where the next building along its row stands further than this from the last, in
-## units: two plots apart and a little.
-const LANE_GAP: float = 12.5
+## Adjoining occupied parcels share a street. A gap of one full vacant parcel
+## starts an outlying access road.
+const LANE_GAP: float = 1.9 * DistrictLayout.PARCEL_PITCH
 const DistrictNature = preload("res://world/district/district_nature.gd")
 
 ## Where the town's buildings stand (bent, units), for the ground's close soil; and how long the

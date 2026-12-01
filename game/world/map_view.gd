@@ -475,9 +475,10 @@ func zoom(amount: float) -> void:
 		sky.hold_spin()
 		planet_distance = clampf(planet_distance + amount * .65, 7.0, 15.8)
 	else:
-		local_distance = clampf(
-			local_distance * pow(REGION_ZOOM_STEP, amount), REGION_CLOSEST, REGION_FARTHEST
-		)
+		var farthest: float = REGION_FARTHEST
+		if Geo.is_generated(str(world.version)):
+			farthest *= DistrictLayout.FIELD_SCALE
+		local_distance = clampf(local_distance * pow(REGION_ZOOM_STEP, amount), REGION_CLOSEST, farthest)
 
 
 func pan(dx: float, dy: float) -> void:

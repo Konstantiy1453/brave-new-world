@@ -57,6 +57,30 @@ static func ensure_state(state: Dictionary) -> void:
 		first = false
 
 
+## The outer district offers eight ordinary building plots. Anchors use the saved plot grid
+## like the original parcels. The district survey locates each on unclaimed dry ground.
+static func add_edge_plots(site: Dictionary) -> void:
+	var plots: Array = site.plots
+	var can_build: bool = false
+	for p: Dictionary in plots:
+		if p.get("district_edge", false):
+			return
+		if p.kind == "general":
+			can_build = true
+	if not can_build:
+		return
+	for cell: Vector2i in [Vector2i(-12, 0), Vector2i(12, 0), Vector2i(-1, -10), Vector2i(1, 10),
+			Vector2i(-12, -10), Vector2i(12, -10), Vector2i(-12, 10), Vector2i(12, 10)]:
+		plots.append({"kind": "general", "x": cell.x * PLOT_SPACING, "z": cell.y * PLOT_SPACING,
+			"district_edge": true})
+
+
+static func expand_districts(world: Dictionary) -> void:
+	if WorldGen.is_generated(str(world.version)):
+		for site: Dictionary in world.regions:
+			add_edge_plots(site)
+
+
 ## A settlement from before there were kinds is what most of its buildings make it.
 static func _kind_from_buildings(s: Dictionary) -> String:
 	var fields: int = 0
@@ -540,6 +564,7 @@ static func plot_choices(sim: RefCounted, site: int, building_kind: String) -> A
 			row.fertility = float(plot.fertility)
 			row.score = float(plot.fertility)
 		else:
+			row.district_edge = bool(plot.get("district_edge", false))
 			row.score = -float(index)
 		rows.append(row)
 	rows.sort_custom(

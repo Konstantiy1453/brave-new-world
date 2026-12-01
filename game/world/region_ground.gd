@@ -501,7 +501,7 @@ func _district_survey(region: int) -> Dictionary:
 	for lake: Dictionary in world.get("lakes", []):
 		var at: Vector2 = _point_to_local_in(reg, float(lake.lat), float(lake.lon))
 		lakes.append({"center": at, "radius": float(lake.get("radius_degrees", .45)) * 4.0})
-	var half := Vector2(69.0, 59.0)
+	var half: Vector2 = DistrictLayout.FIELD_HALF
 	var surveyed: Dictionary = DistrictLayout.survey(plots, shore, lakes, half, reserve)
 	while surveyed.is_empty():
 		half += Vector2.ONE * DistrictLayout.PARCEL_PITCH * 2.0
@@ -609,7 +609,7 @@ func _level_pads() -> void:
 				)
 				total += _ground(at.x, at.y)
 		pad.level = maxf(total / 9.0, sea + PAD_ABOVE_SEA)
-	var reach: float = DistrictPlan.SLOT_SPACING * 1.25
+	var reach: float = DistrictLayout.PARCEL_PITCH * 1.15
 	for _pass: int in range(PAD_RELAX_PASSES):
 		var relaxed: Dictionary = {}
 		for id: int in plot_levels:

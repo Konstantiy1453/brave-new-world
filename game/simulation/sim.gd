@@ -153,6 +153,7 @@ func new_game(
 	Research.ensure(self)
 	Company.ensure(self)
 	ensure_systems(state)
+	Sites.expand_districts(state.world)
 	_transfer(
 		"external",
 		"public",

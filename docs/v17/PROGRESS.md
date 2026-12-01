@@ -1,5 +1,11 @@
 # Colony Charter — Progress
 
+## 1.12.14 — More room between buildings and at the district edge
+
+Generated districts use a wider parcel grid calibrated to give neighbouring finished buildings about 40% more clear space. Building meshes keep their metric dimensions. Local access roads and foundations follow the new layout.
+
+The standard construction field spans 207 by 177 district units, up from 138 by 118. Sites with ordinary building land gain eight selectable outer parcels. The survey places them beyond the previous field on dry ground. In the construction catalogue, ordinary parcels now have individual numbers and the outer parcels are labelled 外围用地. Existing saves retain their plot indices.
+
 ## 1.12.13 — Grounded traffic and four-lane arterials
 
 Refreshing orbital markers while a surveyed district was visible could reset its terrain grid dimensions. Wheels then sampled the ungraded terrain while the asphalt stayed on the graded mesh. Orbital overlays now read the local survey without resetting the active district. Vehicles use the finished paving and their wheel positions for height, pitch and roll.

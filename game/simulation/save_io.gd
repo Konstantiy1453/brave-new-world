@@ -186,6 +186,7 @@ static func adopt(sim: RefCounted, candidate: Dictionary, new_blobs: Dictionary)
 		sim.geo = old_geo
 		sim.blobs = old_blobs
 		return "存档不满足守恒约束：" + str(issues)
+	sim.Sites.expand_districts(candidate.world)
 	sim.Company.restore_first_year_exemption(sim)
 	return ""
 

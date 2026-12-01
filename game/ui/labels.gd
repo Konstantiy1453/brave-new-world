@@ -534,7 +534,8 @@ static func plot(row: Dictionary) -> String:
 		return "%s品位 %.2f · 储量 %s" % [depth, float(row.grade), t(float(row.reserves))]
 	if str(row.kind) == "farm":
 		return "肥力 %.0f%%" % (float(row.fertility) * 100.0)
-	return "建设用地"
+	var kind: String = "外围用地" if row.get("district_edge", false) else "建设用地"
+	return "%s · %d 号" % [kind, int(row.index) + 1]
 
 
 ## A site in lists: a settlement's name, or a number and what kind of place it is.

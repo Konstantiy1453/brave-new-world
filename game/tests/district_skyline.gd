@@ -1,6 +1,7 @@
 extends SceneTree
 ## The district skyline keeps one building, foundation and orientation across the old 700 m cutoff.
 const Art = preload("res://world/district/district_art.gd")
+const Layout = preload("res://world/district/district_layout.gd")
 const Plan = preload("res://world/district/district_plan.gd")
 const Map = preload("res://world/map_view.gd")
 const Sim = preload("res://simulation/sim.gd")
@@ -23,6 +24,7 @@ func _check(ok: bool, label: String) -> void:
 
 
 func _run() -> void:
+	_parcel_spacing()
 	for kind: String in Plan.REVIEWED_M.keys() + Plan.CITY_SIZE_M.keys():
 		var model := Art.building(kind, true)
 		_check(model != null, kind + " has a finished district mesh")
@@ -87,3 +89,16 @@ func _run() -> void:
 	map.free()
 	print("DISTRICT_SKYLINE checks=%d failures=%d %s" % [checks, failures.size(), failures])
 	quit(0 if failures.is_empty() else 1)
+
+
+func _parcel_spacing() -> void:
+	# A standard row of smelters had 66.88 m clear between footprints in 1.12.13.
+	# Saved plot coordinates are the same even after the district lays the row out.
+	var plots: Array = [{"x": 6.0, "z": 0.0}, {"x": 6.0, "z": 6.0}, {"x": 12.0, "z": 0.0}]
+	var positions: Array = Layout.survey(plots, {}, [], Vector2(69, 59), 0).plots
+	var first: Vector2 = positions[0]
+	var along: float = first.distance_to(positions[1]) * Plan.METRES_PER_UNIT
+	var across: float = first.distance_to(positions[2]) * Plan.METRES_PER_UNIT
+	var clear: float = across - Plan.footprint_m("smelter").x
+	_check(absf(clear - 66.88 * 1.4) < .01, "standard surveyed building clear distance increases by forty percent")
+	_check(is_equal_approx(along, across), "east-west and north-south parcel pitches agree")

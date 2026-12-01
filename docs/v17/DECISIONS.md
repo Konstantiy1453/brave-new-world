@@ -1713,3 +1713,8 @@ factories, so the game's cycle and the payback bands stay as they are.
 - Initialise the default field when loading a world. Only the district loader may replace the dimensions and resolution that index its height grid.
 - Fit vehicle tyres to the finished road triangles so that grade and crossfall come from the same surface the player sees.
 - Give the through road and outbound highway four 3.5-metre lanes, while keeping residential spurs, works access and walkways scaled for their uses.
+
+## 1.12.14 district space
+
+- Measure spacing between neighbouring building footprints in the horizontal plane. A common metric reference width sets the grid pitch and preserves the size of each building.
+- Apply the 1.5 scale to both dimensions of the buildable field. Append ordinary outer plots after existing records so buildings and resource claims keep their saved indices.

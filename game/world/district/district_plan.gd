@@ -4,17 +4,17 @@ extends RefCounted
 ## Buildings keep their plots, kinds and uids from the save; only how they are drawn changes:
 ## one metric scale for every model, the approved footprints of the fourteen reviewed kinds, street
 ## widths in metres (four lanes on the through road), and the town grid bent into gently curving streets by
-## one smooth displacement (`warp`) that roads, plots, traffic and lights all share. The scale puts
-## the approved median clear space between neighbouring buildings (59.62 m) on the plot grid
-## (site_gen.gd, plots 6 units apart). Display only: nothing here is saved or read by the rules.
+## one smooth displacement (`warp`) that roads, plots, traffic and lights all share.
+## district_layout.gd spaces the surveyed parcels without scaling their buildings.
 
 const ModelArt = preload("res://world/model_art.gd")
 
 ## Metres in one district unit, and the inverse.
 const METRES_PER_UNIT: float = 16.6
 const UNIT: float = 1.0 / METRES_PER_UNIT
-## Plots stand this far apart on the grid (site_gen.gd SLOT_SPACING), in units.
-const SLOT_SPACING: float = 6.0
+## Keep the deterministic lot offsets relative to the original six-unit saved cell.
+## Increasing the distance between parcels should not randomise an old building's doorway.
+const OFFSET_CELL: float = 6.0
 ## The widest a building is drawn, in metres, so it keeps to its plot: just over the approved
 ## district's widest model (the school, 89.1 m).
 const MAX_WIDTH_M: float = 91.0
@@ -203,7 +203,7 @@ static func lot(
 ) -> Dictionary:
 	var size: Vector2 = footprint(kind)
 	var free: Vector2 = (
-		(Vector2.ONE * SLOT_SPACING - Vector2(size.x, size.y)) * 0.5 - Vector2.ONE * PLOT_MARGIN
+		(Vector2.ONE * OFFSET_CELL - size) * 0.5 - Vector2.ONE * PLOT_MARGIN
 	)
 	var room := Vector2(clampf(free.x, 0.0, JITTER), clampf(free.y, 0.0, JITTER))
 	var shift := Vector2(

@@ -324,6 +324,16 @@ func close_bends() -> void:
 		if run[2] not in ["lane", "works", "loading"]:
 			continue
 		var path: PackedVector2Array = run[0]
+		# The coast can bend a single service road around a headland between
+		# junctions. Leave room for a long vehicle's axles on the inside of that bend.
+		var centres: PackedVector2Array = run[1]
+		for i: int in range(1, centres.size() - 1):
+			var incoming: Vector2 = centres[i - 1].direction_to(centres[i])
+			var outgoing: Vector2 = centres[i].direction_to(centres[i + 1])
+			var turn: float = absf(incoming.angle_to(outgoing))
+			if turn > deg_to_rad(20.0):
+				var sweep_m: float = 3.3 * sin(turn * .5)
+				_round_cap(centres[i], (float(run[3]) + sweep_m) * DistrictPlan.UNIT)
 		for at: Vector2 in [path[0], path[-1]]:
 			if seen.has(at):
 				continue
